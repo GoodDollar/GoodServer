@@ -18,6 +18,7 @@ import ServerConfig from '../../../server.config'
 import { type IEnrollmentProvider } from '../typings'
 import { strcasecmp } from '../../../utils/string'
 import GoodIDUtils from '../../../goodid/utils'
+import enrollmentLock from '../../../utils/enrollmentLock'
 
 class ZoomProvider implements IEnrollmentProvider {
   api = null
@@ -210,73 +211,76 @@ class ZoomProvider implements IEnrollmentProvider {
     // if already enrolled and already indexed then passed match-3d, no need to facesearch
     log.debug('Preparing enrollment to uniqueness index:', { enrollmentIdentifier, alreadyEnrolled, alreadyIndexed })
     if (storeRecords && !alreadyIndexed) {
-      const findDuplicate = async () => {
-        const { results, ...faceSearchResponse } = await api.faceSearch(
-          enrollmentIdentifier,
-          defaultMinimalMatchLevel,
-          defaultSearchIndexName,
-          customLogger
-        )
-
-        log.debug('duplicate search result:', { enrollmentIdentifier, results, faceSearchResponse })
-        // excluding own enrollmentIdentifier
-        const duplicate = results.find(
-          ({ identifier: matchId, matchLevel }) =>
-            strcasecmp(matchId, enrollmentIdentifier) && Number(matchLevel) >= defaultMinimalMatchLevel
-        )
-
-        return { duplicate, faceSearchResponse }
+      const lockOptions = {
+        leaseMs: ServerConfig.zoomEnrollmentLockLeaseSeconds * 1000,
+        timeoutMs: ServerConfig.zoomEnrollmentLockTimeoutSeconds * 1000
       }
 
-      const rejectDuplicate = async ({ duplicate, faceSearchResponse }) => {
-        await notifyProcessor({ isDuplicate: true })
-        log.warn(duplicateFoundMessage, { duplicate, enrollmentIdentifier })
-        throwException(duplicateFoundMessage, { isDuplicate: true, duplicate }, faceSearchResponse)
-      }
+      await enrollmentLock.run(
+        `facetec-uniqueness:${defaultSearchIndexName}`,
+        async lease => {
+          // re-check inside the lock if already enrolled in case a concurrent request for the same identifier just indexed it
+          if (alreadyEnrolled) {
+            alreadyIndexed = await this.isEnrollmentIndexed(enrollmentIdentifier, customLogger)
 
-      // 3. early duplicates check, avoids indexing already known duplicates
-      const preIndexSearch = await findDuplicate()
+            if (alreadyIndexed) {
+              return
+            }
+          }
 
-      if (preIndexSearch.duplicate) {
-        await rejectDuplicate(preIndexSearch)
-      }
+          // 3. checking for duplicates
+          const { results, ...faceSearchResponse } = await api.faceSearch(
+            enrollmentIdentifier,
+            defaultMinimalMatchLevel,
+            defaultSearchIndexName,
+            customLogger
+          )
 
-      // 4. indexing uploaded & stored face scan to the 3D Database
-      log.debug('Preparing enrollment to index:', { enrollmentIdentifier, alreadyEnrolled, alreadyIndexed })
+          log.debug('duplicate search result:', { enrollmentIdentifier, results, faceSearchResponse })
+          // excluding own enrollmentIdentifier
+          const duplicate = results.find(
+            ({ identifier: matchId, matchLevel }) =>
+              strcasecmp(matchId, enrollmentIdentifier) && Number(matchLevel) >= defaultMinimalMatchLevel
+          )
 
-      try {
-        await api.indexEnrollment(enrollmentIdentifier, defaultSearchIndexName, customLogger)
-        log.debug('New enrollment indexed:', { enrollmentIdentifier })
-      } catch (exception) {
-        const { response, message } = exception
+          // if there're at least one record left - we have a duplicate
+          const isDuplicate = !!duplicate
 
-        // without a response (e.g. timeout) the record may have been indexed anyway
-        if (!response) {
-          await this._removeUnverifiedFromIndex(enrollmentIdentifier, customLogger)
-          throw exception
-        }
+          // notifying about duplicates found or not
+          await notifyProcessor({ isDuplicate })
 
-        isEnrolled = false
+          if (isDuplicate) {
+            // if duplicate found - throwing corresponding error
+            log.warn(duplicateFoundMessage, { duplicate, enrollmentIdentifier })
+            throwException(duplicateFoundMessage, { isDuplicate, duplicate }, faceSearchResponse)
+          }
 
-        await notifyProcessor({ isEnrolled })
-        throwException(message, { isEnrolled }, response)
-      }
+          // 4. indexing uploaded & stored face scan to the 3D Database
+          log.debug('Preparing enrollment to index:', { enrollmentIdentifier, alreadyEnrolled, alreadyIndexed })
+          await lease.assertOwned()
 
-      // 5. concurrent enrollments of the same face (e.g. different wallets) could all pass the early check.
-      // Each one indexes before searching again, so at least one of them sees the other, any match rejects.
-      // An unverified record must not stay indexed, otherwise a retry would skip the uniqueness check.
-      try {
-        const postIndexSearch = await findDuplicate()
+          // if not already enrolled or indexed - indexing
+          try {
+            await api.indexEnrollment(enrollmentIdentifier, defaultSearchIndexName, customLogger)
+            log.debug('New enrollment indexed:', { enrollmentIdentifier })
+          } catch (exception) {
+            const { response, message } = exception
 
-        if (postIndexSearch.duplicate) {
-          await rejectDuplicate(postIndexSearch)
-        }
-      } catch (exception) {
-        await this._removeUnverifiedFromIndex(enrollmentIdentifier, customLogger)
-        throw exception
-      }
+            // if exception has no response (e.g. no conneciton or service error)
+            // just rethrowing it and stopping enrollment
+            if (!response) {
+              throw exception
+            }
 
-      await notifyProcessor({ isDuplicate: false })
+            // otherwise notifying & throwing enrollment exception
+            isEnrolled = false
+
+            await notifyProcessor({ isEnrolled })
+            throwException(message, { isEnrolled }, response)
+          }
+        },
+        lockOptions
+      )
     }
 
     // preparing corresponding success message depinding of the alreadyEnrolled status
@@ -337,22 +341,6 @@ class ZoomProvider implements IEnrollmentProvider {
       if (/(enrollment\s+already\s+exists|faceScan\s+.+?not\s+valid)/i.test(errMessage)) {
         log.warn("ZoOm server doesn't supports removing enrollments", { enrollmentIdentifier })
       }
-    }
-  }
-
-  async _removeUnverifiedFromIndex(enrollmentIdentifier: string, customLogger = null): Promise<void> {
-    const { api, logger } = this
-    const log = customLogger || logger
-
-    try {
-      await api.removeEnrollmentFromIndex(enrollmentIdentifier, api.defaultSearchIndexName, customLogger)
-      log.debug('Unverified enrollment removed from the search index', { enrollmentIdentifier })
-    } catch (exception) {
-      const { message } = exception
-
-      log.error('Failed to remove unverified enrollment from the search index', message, exception, {
-        enrollmentIdentifier
-      })
     }
   }
 
