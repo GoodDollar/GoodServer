@@ -4,7 +4,7 @@ import MockAdapter from 'axios-mock-adapter'
 import { first, last, fromPairs, keys } from 'lodash'
 
 import getZoomProvider from '../ZoomProvider'
-import { ZoomLicenseType } from '../../../utils/constants'
+import { ZoomAPIError, ZoomLicenseType } from '../../../utils/constants'
 import createMockingHelper from '../../../api/__tests__/__util__'
 import { levelConfigs } from '../../../../../imports/logger/options'
 import GoodIDUtils from '../../../../goodid/utils'
@@ -183,9 +183,10 @@ describe('ZoomProvider', () => {
     await testSuccessfullEnrollment(true)
 
     const { post: postHistory } = zoomServiceMock.history
-    const postRequest = last(postHistory)
+    const postRequest = postHistory.find(({ url }) => url === '/3d-db/enroll')
 
-    // last post should be POST /3d-db/enroll (facemap indexing)
+    // should POST /3d-db/enroll (facemap indexing), followed by the post-index duplicates search
+    expect(last(postHistory)).toHaveProperty('url', '/3d-db/search')
     expect(postRequest).not.toBeUndefined()
     expect(postRequest).toHaveProperty('data')
     expect(postRequest).toHaveProperty('url', '/3d-db/enroll')
@@ -264,6 +265,91 @@ describe('ZoomProvider', () => {
     expect(onEnrollmentProcessing).toHaveBeenNthCalledWith(2, { isDuplicate: true })
   })
 
+  describe('concurrent enrollments', () => {
+    const indexedIdentifiers = new Set()
+    let spies = []
+
+    const mockFaceTec = (searchImplementation = null) => {
+      const { api } = ZoomProvider
+      const defaultSearch = async () => ({
+        results: [...indexedIdentifiers].map(identifier => ({ identifier, matchLevel: 10 }))
+      })
+
+      spies = [
+        jest.spyOn(api, 'readEnrollment').mockRejectedValue({ name: ZoomAPIError.FacemapNotFound }),
+        jest.spyOn(api, 'submitEnrollment').mockResolvedValue({ ageV2GroupEnumInt: 3 }),
+        jest.spyOn(api, 'faceSearch').mockImplementation(searchImplementation || defaultSearch),
+        jest.spyOn(api, 'indexEnrollment').mockImplementation(async identifier => {
+          indexedIdentifiers.add(identifier)
+        }),
+        jest.spyOn(api, 'removeEnrollmentFromIndex').mockImplementation(async identifier => {
+          indexedIdentifiers.delete(identifier)
+        })
+      ]
+    }
+
+    afterEach(() => {
+      spies.forEach(spy => spy.mockRestore())
+      indexedIdentifiers.clear()
+    })
+
+    test('enroll() never accepts the same face for different identifiers enrolling simultaneously', async () => {
+      const identifiers = ['first-enrollment-identifier', 'second-enrollment-identifier']
+      const searchCalls = {}
+      let releaseEarlyChecks
+      const earlyChecksDone = new Promise(resolve => (releaseEarlyChecks = resolve))
+
+      // both early checks run before any indexing, so both pass it
+      mockFaceTec(async identifier => {
+        const results = [...indexedIdentifiers].map(id => ({ identifier: id, matchLevel: 10 }))
+
+        searchCalls[identifier] = (searchCalls[identifier] || 0) + 1
+
+        if (searchCalls[identifier] === 1) {
+          if (Object.keys(searchCalls).length === identifiers.length) {
+            releaseEarlyChecks()
+          }
+
+          await earlyChecksDone
+        }
+
+        return { results }
+      })
+
+      const results = await Promise.allSettled(
+        identifiers.map(identifier => ZoomProvider.enroll(identifier, payload, jest.fn(), true))
+      )
+
+      const accepted = results.filter(({ status }) => status === 'fulfilled')
+      const rejected = results.filter(({ status }) => status === 'rejected')
+
+      expect(accepted.length).toBeLessThanOrEqual(1)
+      expect(rejected.length).toBeGreaterThanOrEqual(1)
+      rejected.forEach(({ reason }) => expect(reason).toHaveProperty('response.isDuplicate', true))
+      expect(indexedIdentifiers.size).toBe(accepted.length)
+    })
+
+    test('enroll() removes the enrollment from the index if the post-index search fails', async () => {
+      let searches = 0
+
+      mockFaceTec(async () => {
+        if (++searches > 1) {
+          throw new Error('search failed')
+        }
+
+        return { results: [] }
+      })
+
+      await expect(ZoomProvider.enroll(enrollmentIdentifier, payload, jest.fn(), true)).rejects.toThrow('search failed')
+      expect(ZoomProvider.api.removeEnrollmentFromIndex).toHaveBeenCalledWith(
+        enrollmentIdentifier,
+        ZoomProvider.api.defaultSearchIndexName,
+        null
+      )
+      expect(indexedIdentifiers.size).toBe(0)
+    })
+  })
+
   test('enroll() throws if enroll to 3D Database fails', async () => {
     helper.mockEnrollmentNotFound(enrollmentIdentifier)
     helper.mockSuccessEnrollment(enrollmentIdentifier)
@@ -279,8 +365,8 @@ describe('ZoomProvider', () => {
     await wrappedResponse.toHaveProperty('response.isVerified', false)
 
     expect(onEnrollmentProcessing).toHaveBeenNthCalledWith(1, { isLive: true, isNotMatch: false })
-    expect(onEnrollmentProcessing).toHaveBeenNthCalledWith(2, { isDuplicate: false })
-    expect(onEnrollmentProcessing).toHaveBeenNthCalledWith(3, { isEnrolled: false })
+    expect(onEnrollmentProcessing).toHaveBeenNthCalledWith(2, { isEnrolled: false })
+    expect(onEnrollmentProcessing).not.toHaveBeenCalledWith({ isDuplicate: false })
   })
 
   test('enroll() throws on any Zoom service error and terminates without returning any response or calling callback', async () => {
