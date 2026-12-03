@@ -4,10 +4,24 @@ import MockAdapter from 'axios-mock-adapter'
 import { first, last, fromPairs, keys } from 'lodash'
 
 import getZoomProvider from '../ZoomProvider'
-import { ZoomLicenseType } from '../../../utils/constants'
+import { ZoomAPIError, ZoomLicenseType } from '../../../utils/constants'
 import createMockingHelper from '../../../api/__tests__/__util__'
 import { levelConfigs } from '../../../../../imports/logger/options'
 import GoodIDUtils from '../../../../goodid/utils'
+import enrollmentLock, { DistributedEnrollmentLock, MongoLockStore } from '../../../../utils/enrollmentLock'
+
+jest.mock('../../../../utils/enrollmentLock', () => {
+  const actual = jest.requireActual('../../../../utils/enrollmentLock')
+
+  return {
+    __esModule: true,
+    ...actual,
+    default: {
+      run: jest.fn((name, operation) => operation({ assertOwned: jest.fn().mockResolvedValue() }))
+    }
+  }
+})
+
 // make sure age test fails
 GoodIDUtils.ageGenderCheck = jest.fn().mockResolvedValue({ age: { min: 15, max: 15 } })
 
@@ -90,7 +104,13 @@ describe('ZoomProvider', () => {
     helper = createMockingHelper(zoomServiceMock)
   })
 
-  afterEach(() => zoomServiceMock.reset())
+  afterEach(() => {
+    zoomServiceMock.reset()
+    enrollmentLock.run.mockReset()
+    enrollmentLock.run.mockImplementation((name, operation) =>
+      operation({ assertOwned: jest.fn().mockResolvedValue() })
+    )
+  })
 
   afterAll(() => {
     zoomServiceMock.restore()
@@ -262,6 +282,159 @@ describe('ZoomProvider', () => {
 
     expect(onEnrollmentProcessing).toHaveBeenNthCalledWith(1, { isLive: true, isNotMatch: false })
     expect(onEnrollmentProcessing).toHaveBeenNthCalledWith(2, { isDuplicate: true })
+  })
+
+  describe('concurrent enrollments', () => {
+    const indexedIdentifiers = new Set()
+    let spies = []
+
+    class InMemoryLockModel {
+      constructor() {
+        this.documents = new Map()
+      }
+
+      async findOneAndUpdate(filter, update, options = {}) {
+        const document = this.documents.get(filter._id)
+        const matchesOwner = !('owner' in filter) || document?.owner === filter.owner
+        const matchesExpiry =
+          !filter.$or ||
+          filter.$or.some(condition => {
+            if ('owner' in condition) return !document || document.owner === condition.owner
+            return !document || document.expiresAt <= condition.expiresAt.$lte
+          })
+        const matches = document && matchesOwner && matchesExpiry
+
+        if (!matches && !options.upsert) return null
+        if (document && !matches && options.upsert) {
+          const error = new Error('duplicate key')
+          error.code = 11000
+          throw error
+        }
+
+        const next = {
+          ...(document || { _id: filter._id }),
+          ...update.$set
+        }
+        this.documents.set(filter._id, next)
+        return next
+      }
+    }
+
+    const useRealLock = () => {
+      const realLock = new DistributedEnrollmentLock(new MongoLockStore(new InMemoryLockModel()))
+
+      enrollmentLock.run.mockImplementation((name, operation) =>
+        realLock.run(name, operation, { leaseMs: 5000, timeoutMs: 5000, retryMs: 5 })
+      )
+    }
+
+    afterEach(() => {
+      spies.forEach(spy => spy.mockRestore())
+      spies = []
+      indexedIdentifiers.clear()
+    })
+
+    test('enroll() serializes duplicate search and indexing across different identifiers', async () => {
+      const identifiers = ['first-enrollment-identifier', 'second-enrollment-identifier']
+      let activeCriticalSection = 0
+      let maxConcurrentCriticalSection = 0
+
+      useRealLock()
+
+      const { api } = ZoomProvider
+
+      spies = [
+        jest.spyOn(api, 'readEnrollment').mockRejectedValue({ name: ZoomAPIError.FacemapNotFound }),
+        jest.spyOn(api, 'readEnrollmentIndex').mockImplementation(async identifier => {
+          if (!indexedIdentifiers.has(identifier)) {
+            const err = new Error('not indexed')
+            err.name = ZoomAPIError.FacemapNotFound
+            throw err
+          }
+          return { ok: true }
+        }),
+        jest.spyOn(api, 'submitEnrollment').mockResolvedValue({ ageV2GroupEnumInt: 3 }),
+        jest.spyOn(api, 'faceSearch').mockImplementation(async () => {
+          activeCriticalSection++
+          maxConcurrentCriticalSection = Math.max(maxConcurrentCriticalSection, activeCriticalSection)
+          await new Promise(resolve => setTimeout(resolve, 15))
+          return {
+            results: [...indexedIdentifiers].map(id => ({ identifier: id, matchLevel: 10 }))
+          }
+        }),
+        jest.spyOn(api, 'indexEnrollment').mockImplementation(async identifier => {
+          indexedIdentifiers.add(identifier)
+          activeCriticalSection--
+        })
+      ]
+
+      const results = await Promise.allSettled(
+        identifiers.map(identifier => ZoomProvider.enroll(identifier, payload, jest.fn(), true))
+      )
+
+      const accepted = results.filter(({ status }) => status === 'fulfilled')
+      const rejected = results.filter(({ status }) => status === 'rejected')
+
+      expect(accepted).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0].reason).toHaveProperty('response.isDuplicate', true)
+      expect(maxConcurrentCriticalSection).toBe(1)
+      expect(indexedIdentifiers).toEqual(new Set(['first-enrollment-identifier']))
+      expect(enrollmentLock.run).toHaveBeenCalledWith(
+        `facetec-uniqueness:${ZoomProvider.api.defaultSearchIndexName}`,
+        expect.any(Function),
+        expect.any(Object)
+      )
+    })
+
+    test('enroll() skips duplicate indexing when a concurrent request for the same identifier already indexed it', async () => {
+      useRealLock()
+
+      const { api } = ZoomProvider
+      let enrolledInDb = false
+
+      spies = [
+        jest.spyOn(api, 'readEnrollment').mockImplementation(async () => {
+          if (!enrolledInDb) {
+            const err = new Error('not enrolled')
+            err.name = ZoomAPIError.FacemapNotFound
+            throw err
+          }
+          return { ok: true }
+        }),
+        jest.spyOn(api, 'readEnrollmentIndex').mockImplementation(async identifier => {
+          if (!indexedIdentifiers.has(identifier)) {
+            const err = new Error('not indexed')
+            err.name = ZoomAPIError.FacemapNotFound
+            throw err
+          }
+          return { ok: true }
+        }),
+        jest.spyOn(api, 'submitEnrollment').mockImplementation(async () => {
+          enrolledInDb = true
+          return { ageV2GroupEnumInt: 3 }
+        }),
+        jest.spyOn(api, 'updateEnrollment').mockResolvedValue({ ageV2GroupEnumInt: 3 }),
+        jest.spyOn(api, 'faceSearch').mockImplementation(async () => {
+          await new Promise(resolve => setTimeout(resolve, 25))
+          return { results: [] }
+        }),
+        jest.spyOn(api, 'indexEnrollment').mockImplementation(async identifier => {
+          indexedIdentifiers.add(identifier)
+        })
+      ]
+
+      const firstPromise = ZoomProvider.enroll(enrollmentIdentifier, payload, jest.fn(), true)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      const secondPromise = ZoomProvider.enroll(enrollmentIdentifier, payload, jest.fn(), true)
+
+      const results = await Promise.all([firstPromise, secondPromise])
+
+      expect(results[0]).toHaveProperty('isVerified', true)
+      expect(results[1]).toHaveProperty('isVerified', true)
+      expect(api.faceSearch).toHaveBeenCalledTimes(1)
+      expect(api.indexEnrollment).toHaveBeenCalledTimes(1)
+    })
   })
 
   test('enroll() throws if enroll to 3D Database fails', async () => {

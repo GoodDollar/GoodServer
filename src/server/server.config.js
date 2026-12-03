@@ -354,6 +354,18 @@ const conf = convict({
     env: 'ZOOM_PRODUCTION_MODE',
     default: false
   },
+  zoomEnrollmentLockLeaseSeconds: {
+    doc: 'Lease duration in seconds for the global FaceTec uniqueness check + indexing lock',
+    format: 'nat',
+    env: 'ZOOM_ENROLLMENT_LOCK_LEASE_SECONDS',
+    default: 30
+  },
+  zoomEnrollmentLockTimeoutSeconds: {
+    doc: 'Maximum wait in seconds to acquire the global FaceTec uniqueness check + indexing lock',
+    format: 'nat',
+    env: 'ZOOM_ENROLLMENT_LOCK_TIMEOUT_SECONDS',
+    default: 30
+  },
   allowDuplicateUserData: {
     doc: 'Allow to register with existing mobile/email',
     format: Boolean,
