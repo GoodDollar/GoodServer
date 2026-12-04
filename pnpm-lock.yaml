@@ -2207,6 +2207,7 @@ packages:
   '@sentry/cli@1.77.3':
     resolution: {integrity: sha512-c3eDqcDRmy4TFz2bFU5Y6QatlpoBPPa8cxBooaS4aMQpnIdLYPF1xhyyiW0LQlDUNc3rRjNF7oN5qKoaRoMTQQ==}
     engines: {node: '>= 8'}
+    deprecated: Use the sentry package instead.
     hasBin: true
 
   '@sentry/core@5.30.0':
