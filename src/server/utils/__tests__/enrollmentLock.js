@@ -161,4 +161,58 @@ describe('DistributedEnrollmentLock', () => {
     await lease.release()
     expect(redis.entries.get('lock:global-uniqueness')).toHaveProperty('value', 'new-owner')
   })
+
+  test('bounds a slow store tryAcquire by timeoutMs and releases late acquisitions', async () => {
+    let releasedArgs = null
+    let resolveRelease
+    const releaseDone = new Promise(resolve => {
+      resolveRelease = resolve
+    })
+
+    const slowStore = {
+      async tryAcquire(name, owner, leaseMs, maxWaitMs) {
+        expect(maxWaitMs).toBeGreaterThan(0)
+        expect(maxWaitMs).toBeLessThanOrEqual(25)
+        await new Promise(resolve => setTimeout(resolve, 60))
+        return true
+      },
+      async renew() {
+        return true
+      },
+      async release(name, owner) {
+        releasedArgs = { name, owner }
+        resolveRelease()
+        return true
+      }
+    }
+
+    const lock = new DistributedEnrollmentLock(slowStore)
+
+    await expect(lock.acquire('global-uniqueness', { leaseMs: 1000, timeoutMs: 25, retryMs: 5 })).rejects.toThrow(
+      'Timed out acquiring distributed lock'
+    )
+
+    await releaseDone
+    expect(releasedArgs).toMatchObject({ name: 'global-uniqueness', owner: expect.any(String) })
+  })
+
+  test('releases the lock when a stalled callback exceeds maxHoldMs so subsequent callers succeed', async () => {
+    const lock = new DistributedEnrollmentLock(new MongoLockStore(new InMemoryMongoModel()))
+
+    await expect(
+      lock.run('global-uniqueness', () => new Promise(() => {}), {
+        leaseMs: 100,
+        timeoutMs: 100,
+        maxHoldMs: 40
+      })
+    ).rejects.toThrow('Distributed lock hold time exceeded')
+
+    await expect(
+      lock.run('global-uniqueness', async () => 'recovered', {
+        leaseMs: 100,
+        timeoutMs: 100,
+        maxHoldMs: 100
+      })
+    ).resolves.toBe('recovered')
+  })
 })

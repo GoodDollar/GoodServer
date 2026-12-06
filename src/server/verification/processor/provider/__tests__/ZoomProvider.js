@@ -435,6 +435,37 @@ describe('ZoomProvider', () => {
       expect(api.faceSearch).toHaveBeenCalledTimes(1)
       expect(api.indexEnrollment).toHaveBeenCalledTimes(1)
     })
+
+    test('enroll() aborts stalled FaceTec search when maxHoldMs expires and releases the lock', async () => {
+      const realLock = new DistributedEnrollmentLock(new MongoLockStore(new InMemoryLockModel()))
+
+      enrollmentLock.run.mockImplementation((name, operation) =>
+        realLock.run(name, operation, { leaseMs: 100, timeoutMs: 100, maxHoldMs: 40, retryMs: 5 })
+      )
+
+      const { api } = ZoomProvider
+      let capturedSignal = null
+
+      spies = [
+        jest.spyOn(api, 'readEnrollment').mockRejectedValue({ name: ZoomAPIError.FacemapNotFound }),
+        jest.spyOn(api, 'submitEnrollment').mockResolvedValue({ ageV2GroupEnumInt: 3 }),
+        jest.spyOn(api, 'faceSearch').mockImplementation(
+          (_identifier, _matchLevel, _indexName, _logger, requestOptions) =>
+            new Promise((_resolve, reject) => {
+              capturedSignal = requestOptions && requestOptions.signal
+              if (capturedSignal) {
+                capturedSignal.addEventListener('abort', () => reject(new Error('aborted')))
+              }
+            })
+        )
+      ]
+
+      await expect(ZoomProvider.enroll(enrollmentIdentifier, payload, jest.fn(), true)).rejects.toThrow(
+        'Distributed lock hold time exceeded'
+      )
+      expect(capturedSignal).not.toBeNull()
+      expect(capturedSignal.aborted).toBe(true)
+    })
   })
 
   test('enroll() throws if enroll to 3D Database fails', async () => {

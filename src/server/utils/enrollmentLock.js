@@ -10,6 +10,23 @@ const log = logger.child({ from: 'enrollmentLock' })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 const isDuplicateKeyError = error => Boolean(error && error.code === 11000)
+const isMongoMaxTimeExpiredError = error => Boolean(error && error.code === 50)
+
+const withTimeout = (promise, budgetMs, onTimeoutMessage) => {
+  let timer
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(onTimeoutMessage)
+      err.code = 'LOCK_OP_TIMEOUT'
+      reject(err)
+    }, budgetMs)
+    if (typeof timer.unref === 'function') {
+      timer.unref()
+    }
+  })
+
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer))
+}
 
 const REDIS_RENEW_SCRIPT = `
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -95,8 +112,17 @@ export class MongoLockStore {
     this.model = model
   }
 
-  async tryAcquire(name, owner, leaseMs) {
+  async tryAcquire(name, owner, leaseMs, maxWaitMs = null) {
     const now = new Date()
+    const queryOptions = {
+      new: true,
+      upsert: true,
+      setDefaultsOnInsert: true
+    }
+
+    if (maxWaitMs != null) {
+      queryOptions.maxTimeMS = Math.max(1, Math.ceil(maxWaitMs))
+    }
 
     try {
       const lock = await this.model.findOneAndUpdate(
@@ -110,16 +136,12 @@ export class MongoLockStore {
             expiresAt: new Date(now.getTime() + leaseMs)
           }
         },
-        {
-          new: true,
-          upsert: true,
-          setDefaultsOnInsert: true
-        }
+        queryOptions
       )
 
       return Boolean(lock && lock.owner === owner)
     } catch (error) {
-      if (isDuplicateKeyError(error)) {
+      if (isDuplicateKeyError(error) || isMongoMaxTimeExpiredError(error)) {
         return false
       }
 
@@ -153,15 +175,56 @@ export class DistributedEnrollmentLock {
     this.store = store
   }
 
-  async acquire(name, { leaseMs = 30000, timeoutMs = 30000, retryMs = 100 } = {}) {
+  async acquire(name, { leaseMs = 30000, timeoutMs = 30000, retryMs = 100, maxHoldMs = leaseMs * 2 } = {}) {
+    if (!Number.isFinite(leaseMs) || leaseMs <= 0) {
+      throw new Error(`Invalid distributed lock leaseMs: ${leaseMs}`)
+    }
+
     const owner = randomUUID()
     const deadline = Date.now() + timeoutMs
 
     while (Date.now() < deadline) {
-      const acquired = await this.store.tryAcquire(name, owner, leaseMs)
+      const attemptBudgetMs = deadline - Date.now()
+
+      if (attemptBudgetMs <= 0) {
+        break
+      }
+
+      const attemptPromise = this.store.tryAcquire(name, owner, leaseMs, attemptBudgetMs)
+      let acquired = false
+
+      try {
+        acquired = await withTimeout(attemptPromise, attemptBudgetMs, `Timed out acquiring distributed lock: ${name}`)
+      } catch (error) {
+        if (error && error.code === 'LOCK_OP_TIMEOUT') {
+          attemptPromise
+            .then(lateAcquired => {
+              if (lateAcquired) {
+                return this.store.release(name, owner)
+              }
+            })
+            .catch(cleanupError =>
+              log.error('Failed to release late-acquired distributed lock', cleanupError.message, cleanupError, {
+                name
+              })
+            )
+          break
+        }
+
+        throw error
+      }
 
       if (acquired) {
-        return this._createLease(name, owner, leaseMs)
+        if (Date.now() >= deadline) {
+          await this.store.release(name, owner).catch(cleanupError =>
+            log.error('Failed to release expired-deadline distributed lock', cleanupError.message, cleanupError, {
+              name
+            })
+          )
+          break
+        }
+
+        return this._createLease(name, owner, leaseMs, maxHoldMs)
       }
 
       const remainingMs = deadline - Date.now()
@@ -176,11 +239,16 @@ export class DistributedEnrollmentLock {
     throw new Error(`Timed out acquiring distributed lock: ${name}`)
   }
 
-  async run(name, operation, options) {
+  async run(name, operation, options = {}) {
     const lease = await this.acquire(name, options)
+    const { leaseMs = 30000, maxHoldMs = leaseMs * 2 } = options
 
     try {
-      const result = await operation(lease)
+      const result = await withTimeout(
+        Promise.resolve().then(() => operation(lease)),
+        maxHoldMs,
+        `Distributed lock hold time exceeded (${maxHoldMs}ms): ${name}`
+      )
       await lease.assertOwned()
       return result
     } finally {
@@ -192,8 +260,9 @@ export class DistributedEnrollmentLock {
     }
   }
 
-  _createLease(name, owner, leaseMs) {
+  _createLease(name, owner, leaseMs, maxHoldMs = leaseMs * 2) {
     const { store } = this
+    const maxHoldDeadline = Date.now() + maxHoldMs
     const state = {
       lost: false,
       released: false,
@@ -202,6 +271,12 @@ export class DistributedEnrollmentLock {
 
     const renew = async () => {
       if (state.released || state.lost) return
+      if (Date.now() >= maxHoldDeadline) {
+        state.lost = true
+        clearInterval(interval)
+        log.error('Distributed lock exceeded maxHoldMs; stopping renewal', { name, maxHoldMs })
+        return
+      }
       if (state.renewal) {
         await state.renewal
         return
