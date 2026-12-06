@@ -11,6 +11,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 const isDuplicateKeyError = error => Boolean(error && error.code === 11000)
 const isMongoMaxTimeExpiredError = error => Boolean(error && error.code === 50)
+const STORE_CLEANUP_TIMEOUT_MS = 2000
 
 const withTimeout = (promise, budgetMs, onTimeoutMessage) => {
   let timer
@@ -149,21 +150,21 @@ export class MongoLockStore {
     }
   }
 
-  async renew(name, owner, leaseMs) {
+  async renew(name, owner, leaseMs, maxWaitMs = STORE_CLEANUP_TIMEOUT_MS) {
     const lock = await this.model.findOneAndUpdate(
       { _id: name, owner },
       { $set: { expiresAt: new Date(Date.now() + leaseMs) } },
-      { new: true }
+      { new: true, maxTimeMS: Math.max(1, Math.ceil(maxWaitMs)) }
     )
 
     return Boolean(lock)
   }
 
-  async release(name, owner) {
+  async release(name, owner, maxWaitMs = STORE_CLEANUP_TIMEOUT_MS) {
     const lock = await this.model.findOneAndUpdate(
       { _id: name, owner },
       { $set: { owner: null, expiresAt: new Date(0) } },
-      { new: true }
+      { new: true, maxTimeMS: Math.max(1, Math.ceil(maxWaitMs)) }
     )
 
     return Boolean(lock)
@@ -252,6 +253,7 @@ export class DistributedEnrollmentLock {
       await lease.assertOwned()
       return result
     } finally {
+      lease.abort()
       try {
         await lease.release()
       } catch (releaseError) {
@@ -263,10 +265,19 @@ export class DistributedEnrollmentLock {
   _createLease(name, owner, leaseMs, maxHoldMs = leaseMs * 2) {
     const { store } = this
     const maxHoldDeadline = Date.now() + maxHoldMs
+    const AbortCtrl = global.AbortController
+    const controller = AbortCtrl ? new AbortCtrl() : null
+    const cleanupBudgetMs = Math.min(STORE_CLEANUP_TIMEOUT_MS, Math.max(50, leaseMs))
     const state = {
       lost: false,
       released: false,
       renewal: null
+    }
+
+    const abort = () => {
+      if (controller && !controller.signal.aborted) {
+        controller.abort()
+      }
     }
 
     const renew = async () => {
@@ -274,6 +285,7 @@ export class DistributedEnrollmentLock {
       if (Date.now() >= maxHoldDeadline) {
         state.lost = true
         clearInterval(interval)
+        abort()
         log.error('Distributed lock exceeded maxHoldMs; stopping renewal', { name, maxHoldMs })
         return
       }
@@ -284,14 +296,20 @@ export class DistributedEnrollmentLock {
 
       state.renewal = (async () => {
         try {
-          const ok = await store.renew(name, owner, leaseMs)
+          const ok = await withTimeout(
+            store.renew(name, owner, leaseMs, cleanupBudgetMs),
+            cleanupBudgetMs,
+            `Timed out renewing distributed lock: ${name}`
+          )
 
           if (!ok && !state.released) {
             state.lost = true
+            abort()
             log.error('Lost ownership of distributed lock', { name })
           }
         } catch (error) {
           state.lost = true
+          abort()
           log.error('Failed to renew distributed lock', error.message, error, { name })
         } finally {
           state.renewal = null
@@ -307,6 +325,8 @@ export class DistributedEnrollmentLock {
     }
 
     return {
+      signal: controller ? controller.signal : null,
+      abort,
       async assertOwned() {
         if (state.released || state.lost || Date.now() >= maxHoldDeadline) {
           throw new Error(`Lost ownership of distributed lock: ${name}`)
@@ -321,12 +341,19 @@ export class DistributedEnrollmentLock {
 
         state.released = true
         clearInterval(interval)
+        abort()
 
         if (state.renewal) {
-          await state.renewal
+          await withTimeout(state.renewal, cleanupBudgetMs, `Timed out awaiting lock renewal: ${name}`).catch(
+            () => null
+          )
         }
 
-        const released = await store.release(name, owner)
+        const released = await withTimeout(
+          store.release(name, owner, cleanupBudgetMs),
+          cleanupBudgetMs,
+          `Timed out releasing distributed lock: ${name}`
+        )
 
         if (!released) {
           state.lost = true

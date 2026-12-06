@@ -211,88 +211,80 @@ class ZoomProvider implements IEnrollmentProvider {
     // if already enrolled and already indexed then passed match-3d, no need to facesearch
     log.debug('Preparing enrollment to uniqueness index:', { enrollmentIdentifier, alreadyEnrolled, alreadyIndexed })
     if (storeRecords && !alreadyIndexed) {
-      const AbortCtrl = global.AbortController
-      const controller = AbortCtrl ? new AbortCtrl() : null
       const lockOptions = {
         leaseMs: ServerConfig.zoomEnrollmentLockLeaseSeconds * 1000,
         timeoutMs: ServerConfig.zoomEnrollmentLockTimeoutSeconds * 1000,
         maxHoldMs: Math.max(ServerConfig.zoomEnrollmentLockLeaseSeconds * 2000, ServerConfig.zoomRequestTimeoutMs * 2)
       }
 
-      try {
-        await enrollmentLock.run(
-          `facetec-uniqueness:${defaultSearchIndexName}`,
-          async lease => {
-            const requestOptions = controller ? { signal: controller.signal } : null
+      await enrollmentLock.run(
+        `facetec-uniqueness:${defaultSearchIndexName}`,
+        async lease => {
+          const requestOptions = lease && lease.signal ? { signal: lease.signal } : null
 
-            // re-check inside the lock if already enrolled in case a concurrent request for the same identifier just indexed it
-            if (alreadyEnrolled) {
-              alreadyIndexed = await this.isEnrollmentIndexed(enrollmentIdentifier, customLogger, requestOptions)
+          // re-check inside the lock if already enrolled in case a concurrent request for the same identifier just indexed it
+          if (alreadyEnrolled) {
+            alreadyIndexed = await this.isEnrollmentIndexed(enrollmentIdentifier, customLogger, requestOptions)
 
-              if (alreadyIndexed) {
-                return
-              }
+            if (alreadyIndexed) {
+              return
+            }
+          }
+
+          // 3. checking for duplicates
+          const { results, ...faceSearchResponse } = await api.faceSearch(
+            enrollmentIdentifier,
+            defaultMinimalMatchLevel,
+            defaultSearchIndexName,
+            customLogger,
+            requestOptions
+          )
+
+          log.debug('duplicate search result:', { enrollmentIdentifier, results, faceSearchResponse })
+          // excluding own enrollmentIdentifier
+          const duplicate = results.find(
+            ({ identifier: matchId, matchLevel }) =>
+              strcasecmp(matchId, enrollmentIdentifier) && Number(matchLevel) >= defaultMinimalMatchLevel
+          )
+
+          // if there're at least one record left - we have a duplicate
+          const isDuplicate = !!duplicate
+
+          // notifying about duplicates found or not
+          await notifyProcessor({ isDuplicate })
+
+          if (isDuplicate) {
+            // if duplicate found - throwing corresponding error
+            log.warn(duplicateFoundMessage, { duplicate, enrollmentIdentifier })
+            throwException(duplicateFoundMessage, { isDuplicate, duplicate }, faceSearchResponse)
+          }
+
+          // 4. indexing uploaded & stored face scan to the 3D Database
+          log.debug('Preparing enrollment to index:', { enrollmentIdentifier, alreadyEnrolled, alreadyIndexed })
+          await lease.assertOwned()
+
+          // if not already enrolled or indexed - indexing
+          try {
+            await api.indexEnrollment(enrollmentIdentifier, defaultSearchIndexName, customLogger, requestOptions)
+            log.debug('New enrollment indexed:', { enrollmentIdentifier })
+          } catch (exception) {
+            const { response, message } = exception
+
+            // if exception has no response (e.g. no conneciton or service error)
+            // just rethrowing it and stopping enrollment
+            if (!response) {
+              throw exception
             }
 
-            // 3. checking for duplicates
-            const { results, ...faceSearchResponse } = await api.faceSearch(
-              enrollmentIdentifier,
-              defaultMinimalMatchLevel,
-              defaultSearchIndexName,
-              customLogger,
-              requestOptions
-            )
+            // otherwise notifying & throwing enrollment exception
+            isEnrolled = false
 
-            log.debug('duplicate search result:', { enrollmentIdentifier, results, faceSearchResponse })
-            // excluding own enrollmentIdentifier
-            const duplicate = results.find(
-              ({ identifier: matchId, matchLevel }) =>
-                strcasecmp(matchId, enrollmentIdentifier) && Number(matchLevel) >= defaultMinimalMatchLevel
-            )
-
-            // if there're at least one record left - we have a duplicate
-            const isDuplicate = !!duplicate
-
-            // notifying about duplicates found or not
-            await notifyProcessor({ isDuplicate })
-
-            if (isDuplicate) {
-              // if duplicate found - throwing corresponding error
-              log.warn(duplicateFoundMessage, { duplicate, enrollmentIdentifier })
-              throwException(duplicateFoundMessage, { isDuplicate, duplicate }, faceSearchResponse)
-            }
-
-            // 4. indexing uploaded & stored face scan to the 3D Database
-            log.debug('Preparing enrollment to index:', { enrollmentIdentifier, alreadyEnrolled, alreadyIndexed })
-            await lease.assertOwned()
-
-            // if not already enrolled or indexed - indexing
-            try {
-              await api.indexEnrollment(enrollmentIdentifier, defaultSearchIndexName, customLogger, requestOptions)
-              log.debug('New enrollment indexed:', { enrollmentIdentifier })
-            } catch (exception) {
-              const { response, message } = exception
-
-              // if exception has no response (e.g. no conneciton or service error)
-              // just rethrowing it and stopping enrollment
-              if (!response) {
-                throw exception
-              }
-
-              // otherwise notifying & throwing enrollment exception
-              isEnrolled = false
-
-              await notifyProcessor({ isEnrolled })
-              throwException(message, { isEnrolled }, response)
-            }
-          },
-          lockOptions
-        )
-      } finally {
-        if (controller) {
-          controller.abort()
-        }
-      }
+            await notifyProcessor({ isEnrolled })
+            throwException(message, { isEnrolled }, response)
+          }
+        },
+        lockOptions
+      )
     }
 
     // preparing corresponding success message depinding of the alreadyEnrolled status

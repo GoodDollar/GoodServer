@@ -215,4 +215,48 @@ describe('DistributedEnrollmentLock', () => {
       })
     ).resolves.toBe('recovered')
   })
+
+  test('assertOwned() rejects after lease is released', async () => {
+    const lock = new DistributedEnrollmentLock(new MongoLockStore(new InMemoryMongoModel()))
+    const lease = await lock.acquire('global-uniqueness', { leaseMs: 1000, timeoutMs: 100, retryMs: 5 })
+
+    await lease.release()
+    await expect(lease.assertOwned()).rejects.toThrow('Lost ownership')
+  })
+
+  test('aborts lease.signal immediately before awaiting a stalled store release and bounds cleanup', async () => {
+    let signalAbortedBeforeReleaseResolved = false
+
+    const stalledReleaseStore = {
+      async tryAcquire() {
+        return true
+      },
+      async renew() {
+        return true
+      },
+      async release() {
+        return new Promise(() => {})
+      }
+    }
+
+    const lock = new DistributedEnrollmentLock(stalledReleaseStore)
+    let capturedSignal = null
+
+    await expect(
+      lock.run(
+        'global-uniqueness',
+        lease =>
+          new Promise(() => {
+            capturedSignal = lease.signal
+            capturedSignal.addEventListener('abort', () => {
+              signalAbortedBeforeReleaseResolved = true
+            })
+          }),
+        { leaseMs: 60, timeoutMs: 100, maxHoldMs: 30 }
+      )
+    ).rejects.toThrow('Distributed lock hold time exceeded')
+
+    expect(signalAbortedBeforeReleaseResolved).toBe(true)
+    expect(capturedSignal.aborted).toBe(true)
+  })
 })
