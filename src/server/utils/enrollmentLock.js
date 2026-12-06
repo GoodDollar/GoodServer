@@ -308,8 +308,11 @@ export class DistributedEnrollmentLock {
 
     return {
       async assertOwned() {
+        if (state.released || state.lost || Date.now() >= maxHoldDeadline) {
+          throw new Error(`Lost ownership of distributed lock: ${name}`)
+        }
         await renew()
-        if (state.lost) {
+        if (state.released || state.lost || Date.now() >= maxHoldDeadline) {
           throw new Error(`Lost ownership of distributed lock: ${name}`)
         }
       },
