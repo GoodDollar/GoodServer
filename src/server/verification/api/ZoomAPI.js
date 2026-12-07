@@ -140,21 +140,27 @@ export class ZoomAPI {
   }
 
   // eslint-disable-line require-await
-  async indexEnrollment(enrollmentIdentifier, indexName = null, customLogger = null) {
-    return this._3dDbRequest('enroll', enrollmentIdentifier, indexName, null, customLogger)
+  async indexEnrollment(enrollmentIdentifier, indexName = null, customLogger = null, requestOptions = null) {
+    return this._3dDbRequest('enroll', enrollmentIdentifier, indexName, null, customLogger, requestOptions)
   }
 
   // eslint-disable-next-line require-await
-  async readEnrollmentIndex(enrollmentIdentifier, indexName = null, customLogger = null) {
-    return this._3dDbIndexRequest('get', enrollmentIdentifier, indexName, customLogger)
+  async readEnrollmentIndex(enrollmentIdentifier, indexName = null, customLogger = null, requestOptions = null) {
+    return this._3dDbIndexRequest('get', enrollmentIdentifier, indexName, customLogger, requestOptions)
   }
 
   // eslint-disable-next-line require-await
-  async removeEnrollmentFromIndex(enrollmentIdentifier, indexName = null, customLogger = null) {
-    return this._3dDbIndexRequest('delete', enrollmentIdentifier, indexName, customLogger)
+  async removeEnrollmentFromIndex(enrollmentIdentifier, indexName = null, customLogger = null, requestOptions = null) {
+    return this._3dDbIndexRequest('delete', enrollmentIdentifier, indexName, customLogger, requestOptions)
   }
 
-  async faceSearch(enrollmentIdentifier, minimalMatchLevel: number = null, indexName = null, customLogger = null) {
+  async faceSearch(
+    enrollmentIdentifier,
+    minimalMatchLevel: number = null,
+    indexName = null,
+    customLogger = null,
+    requestOptions = null
+  ) {
     let minMatchLevel = minimalMatchLevel
     let response
 
@@ -163,7 +169,14 @@ export class ZoomAPI {
     }
 
     try {
-      response = await this._3dDbRequest('search', enrollmentIdentifier, indexName, { minMatchLevel }, customLogger)
+      response = await this._3dDbRequest(
+        'search',
+        enrollmentIdentifier,
+        indexName,
+        { minMatchLevel },
+        customLogger,
+        requestOptions
+      )
     } catch (exception) {
       // checking is the reason of error is index wasn't initialized yet
       // that means there just no enrollment were added
@@ -199,11 +212,12 @@ export class ZoomAPI {
   }
 
   _configureClient(Config, logger) {
-    const { zoomLicenseKey, zoomServerBaseUrl } = Config
+    const { zoomLicenseKey, zoomServerBaseUrl, zoomRequestTimeoutMs } = Config
     const serverURL = new URL(zoomServerBaseUrl)
     const { username, password } = serverURL
 
     let httpClientOptions = {
+      timeout: zoomRequestTimeoutMs,
       headers: {
         'X-Requested-With': 'XMLHttpRequest',
         'Content-Type': 'application/json',
@@ -439,7 +453,14 @@ export class ZoomAPI {
     return response
   }
 
-  async _3dDbRequest(operation, enrollmentIdentifier, indexName = null, additionalData = null, customLogger = null) {
+  async _3dDbRequest(
+    operation,
+    enrollmentIdentifier,
+    indexName = null,
+    additionalData = null,
+    customLogger = null,
+    requestOptions = null
+  ) {
     let response
     const databaseIndex = this._getDatabaseIndex(indexName)
 
@@ -450,7 +471,10 @@ export class ZoomAPI {
     }
 
     try {
-      response = await this.http.post(`/3d-db/${operation}`, payload, { customLogger })
+      response = await this.http.post(`/3d-db/${operation}`, payload, {
+        ...(requestOptions || {}),
+        customLogger
+      })
     } catch (exception) {
       const { message } = exception
 
@@ -467,7 +491,7 @@ export class ZoomAPI {
     return response
   }
 
-  async _3dDbIndexRequest(method, enrollmentIdentifier, indexName = null, customLogger = null) {
+  async _3dDbIndexRequest(method, enrollmentIdentifier, indexName = null, customLogger = null, requestOptions = null) {
     const databaseIndex = this._getDatabaseIndex(indexName)
 
     const payload = {
@@ -475,7 +499,10 @@ export class ZoomAPI {
       groupName: databaseIndex
     }
 
-    const response = await this.http.post(`/3d-db/${method}`, payload, { customLogger })
+    const response = await this.http.post(`/3d-db/${method}`, payload, {
+      ...(requestOptions || {}),
+      customLogger
+    })
     const { success } = response
 
     if (false === success) {

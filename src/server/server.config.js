@@ -21,6 +21,15 @@ if (process.env.NODE_ENV === 'test') {
   }
 }
 
+convict.addFormat({
+  name: 'positive-int',
+  validate: val => {
+    if (!Number.isInteger(val) || val < 1) {
+      throw new Error('must be a positive integer (>= 1)')
+    }
+  },
+  coerce: val => parseInt(val, 10)
+})
 convict.addFormats(formats)
 dotenv.config({ path: dotenvPath })
 
@@ -353,6 +362,24 @@ const conf = convict({
     format: Boolean,
     env: 'ZOOM_PRODUCTION_MODE',
     default: false
+  },
+  zoomRequestTimeoutMs: {
+    doc: 'Timeout in milliseconds for HTTP requests to the FaceTec server',
+    format: 'positive-int',
+    env: 'ZOOM_REQUEST_TIMEOUT_MS',
+    default: 20000
+  },
+  zoomEnrollmentLockLeaseSeconds: {
+    doc: 'Lease duration in seconds for the global FaceTec uniqueness check + indexing lock',
+    format: 'positive-int',
+    env: 'ZOOM_ENROLLMENT_LOCK_LEASE_SECONDS',
+    default: 30
+  },
+  zoomEnrollmentLockTimeoutSeconds: {
+    doc: 'Maximum wait in seconds to acquire the global FaceTec uniqueness check + indexing lock',
+    format: 'positive-int',
+    env: 'ZOOM_ENROLLMENT_LOCK_TIMEOUT_SECONDS',
+    default: 30
   },
   allowDuplicateUserData: {
     doc: 'Allow to register with existing mobile/email',
