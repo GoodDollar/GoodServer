@@ -10,7 +10,7 @@ export default once(() => {
   const fuseExplorers = process.env.FUSE_EXPLORERS || 'https://explorer.fuse.io/api'
   const celoExplorers = process.env.CELO_EXPLORERS || 'https://celo.blockscout.com/api,https://api.celoscan.io/api'
   const baseExplorers = process.env.BASE_EXPLORERS || 'https://base.blockscout.com/api'
-  const xdcExplorers = process.env.XDC_EXPLORERS || 'https://api.etherscan.io/v2/api'
+  const xdcExplorers = process.env.XDC_EXPLORERS || 'https://api.etherscan.io/v2/api,https://api.xdcscan.io/api'
   return {
     1: {
       network_id: 1,

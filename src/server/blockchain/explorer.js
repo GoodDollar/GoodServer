@@ -1,9 +1,30 @@
 import axios from 'axios'
 import { isArray } from 'lodash'
+import logger from '../../imports/logger'
 import { retry as retryAttempt, fallback } from '../utils/async'
 import { default as getNetworks } from '../networks'
 
+const log = logger.child({ from: 'explorer' })
 const NETWORKS = getNetworks()
+
+const sanitizeExplorerUrl = rawUrl => {
+  try {
+    const { origin, pathname } = new URL(rawUrl.trim())
+    return `${origin}${pathname}`
+  } catch {
+    return rawUrl
+  }
+}
+
+const normalizeHex = value => (typeof value === 'string' ? value.replace(/^xdc/i, '0x') : value)
+
+const normalizeTx = tx => ({
+  ...tx,
+  ...(tx.from ? { from: normalizeHex(tx.from) } : {}),
+  ...(tx.to ? { to: normalizeHex(tx.to) } : {}),
+  ...(tx.hash ? { hash: normalizeHex(tx.hash) } : {})
+})
+
 export const getExplorerTxs = async (address, chainId, query, from = null, allPages = true) => {
   const txs = []
   const url = ''
@@ -18,22 +39,38 @@ export const getExplorerTxs = async (address, chainId, query, from = null, allPa
   }
 
   for (;;) {
-    const calls = networkExplorerUrls.split(',').map(networkExplorerUrl => {
-      const options = { baseURL: networkExplorerUrl, params }
-      return () =>
-        axios.get(url, options).then(result => {
-          if (isArray(result.data.result)) {
-            return result
-          }
-          throw new Error(`NOTOK ${result.data.result}`)
-        })
-    })
+    const calls = networkExplorerUrls
+      .split(',')
+      .map(u => u.trim())
+      .filter(Boolean)
+      .map(networkExplorerUrl => {
+        const options = { baseURL: networkExplorerUrl, params }
+        return () =>
+          axios
+            .get(url, options)
+            .then(result => {
+              if (isArray(result.data.result)) {
+                return result
+              }
+              throw new Error(`NOTOK ${result.data.result}`)
+            })
+            .catch(err => {
+              log.warn('explorer request failed', {
+                explorer: sanitizeExplorerUrl(networkExplorerUrl),
+                chainId,
+                address,
+                error: err.message,
+                status: err.response?.status
+              })
+              throw err
+            })
+      })
 
     const {
       data: { result = [] }
     } = await retryAttempt(() => fallback(calls), 3, 1500)
 
-    const chunk = result.filter(({ value }) => value !== '0')
+    const chunk = result.filter(({ value }) => value !== '0').map(normalizeTx)
     params.page += 1
     txs.push(...chunk)
 
@@ -57,10 +94,11 @@ export const findFaucetAbuse = async (address, chainId) => {
     false
   )
   const daysAgo = 3
+  const normalizedAddress = normalizeHex(address).toLowerCase()
   // const maxFaucetValue = 0.0075
   const foundAbuse = lastTxs.find(
     _ =>
-      _.from.toLowerCase() === address.toLowerCase() &&
+      normalizeHex(_.from).toLowerCase() === normalizedAddress &&
       Number(_.value) / 1e18 > 0 &&
       Date.now() / 1000 - Number(_.timeStamp) <= 60 * 60 * 24 * daysAgo
   )

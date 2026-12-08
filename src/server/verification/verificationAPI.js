@@ -63,7 +63,15 @@ export const deleteFaceId = async (fvSigner, enrollmentIdentifier, user, storage
 
 // try to cache responses from faucet abuse to prevent 500 errors from server
 // if same user keep requesting.
-const cachedFindFaucetAbuse = memoize(findFaucetAbuse)
+const faucetAbuseCacheKey = (address, chainId) => `${String(address || '').toLowerCase()}:${chainId}`
+const cachedFindFaucetAbuse = memoize(async (address, chainId) => {
+  try {
+    return await findFaucetAbuse(address, chainId)
+  } catch (e) {
+    cachedFindFaucetAbuse.cache.delete(faucetAbuseCacheKey(address, chainId))
+    throw e
+  }
+}, faucetAbuseCacheKey)
 const clearMemoizedFaucetAbuse = async () => {
   if (cachedFindFaucetAbuse.cache) {
     cachedFindFaucetAbuse.cache.clear()
