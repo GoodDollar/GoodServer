@@ -588,4 +588,108 @@ describe('viem wallet', () => {
       expect(context.release).not.toHaveBeenCalled()
     })
   })
+
+  describe('topWallet simulation', () => {
+    let adminAddress, faucetAddress, proxyAddress, recipientAddress, proxyAbi, encodedTopWallet
+
+    beforeEach(() => {
+      adminAddress = privateKeyToAccount(generatePrivateKey()).address
+      faucetAddress = privateKeyToAccount(generatePrivateKey()).address
+      proxyAddress = privateKeyToAccount(generatePrivateKey()).address
+      recipientAddress = privateKeyToAccount(generatePrivateKey()).address
+      proxyAbi = parseAbi([
+        'function genericCall(address _contract, bytes _data, uint256 _value) returns (bool success, bytes returnValue)',
+        'function topWallet(address _user)'
+      ])
+      encodedTopWallet = encodeFunctionData({
+        abi: parseAbi(['function topWallet(address account)']),
+        functionName: 'topWallet',
+        args: [recipientAddress]
+      })
+
+      wallet.address = adminAddress
+      wallet.publicClient = {
+        getBalance: jest.fn().mockResolvedValue(0n),
+        getGasPrice: jest.fn().mockResolvedValue(1000000000n),
+        simulateContract: jest.fn()
+      }
+      wallet.faucetContract = {
+        address: faucetAddress,
+        read: { canTop: jest.fn().mockResolvedValue(true) }
+      }
+      wallet.proxyContract = {
+        address: proxyAddress,
+        abi: proxyAbi
+      }
+      wallet.sendTransaction = jest.fn().mockResolvedValue({ status: true })
+    })
+
+    test('simulates genericCall in topWalletFaucet and sends when inner call succeeds', async () => {
+      wallet.publicClient.simulateContract.mockResolvedValue({ result: [true, '0x'] })
+
+      await expect(wallet.topWalletFaucet(recipientAddress)).resolves.toEqual({ status: true })
+
+      expect(wallet.publicClient.simulateContract).toHaveBeenCalledWith({
+        address: proxyAddress,
+        abi: proxyAbi,
+        functionName: 'genericCall',
+        args: [faucetAddress, encodedTopWallet, 0],
+        account: adminAddress
+      })
+      expect(wallet.sendTransaction).toHaveBeenCalledTimes(1)
+    })
+
+    test('skips sending in topWalletFaucet when simulated genericCall returns success=false', async () => {
+      wallet.publicClient.simulateContract.mockResolvedValue({ result: [false, '0x08c379a0'] })
+
+      await expect(wallet.topWalletFaucet(recipientAddress)).resolves.toBe(false)
+
+      expect(wallet.publicClient.simulateContract).toHaveBeenCalledTimes(1)
+      expect(wallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('skips sending in topWalletFaucet without retrying when simulation reverts', async () => {
+      const revertError = Object.assign(new Error('call failed'), {
+        walk: fn => (fn({ name: 'ContractFunctionRevertedError' }) ? { name: 'ContractFunctionRevertedError' } : null)
+      })
+      wallet.publicClient.simulateContract.mockRejectedValue(revertError)
+
+      await expect(wallet.topWalletFaucet(recipientAddress)).resolves.toBe(false)
+
+      expect(wallet.publicClient.simulateContract).toHaveBeenCalledTimes(1)
+      expect(wallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('retries transient RPC errors during topWalletFaucet simulation', async () => {
+      wallet.publicClient.simulateContract
+        .mockRejectedValueOnce(new Error('RPC timeout'))
+        .mockResolvedValueOnce({ result: [true, '0x'] })
+
+      await expect(wallet.topWalletFaucet(recipientAddress)).resolves.toEqual({ status: true })
+
+      expect(wallet.publicClient.simulateContract).toHaveBeenCalledTimes(2)
+      expect(wallet.sendTransaction).toHaveBeenCalledTimes(1)
+    })
+
+    test('falls back to proxyContract.topWallet and skips sending when both simulations revert', async () => {
+      const revertError = Object.assign(new Error('call failed'), {
+        walk: fn => (fn({ name: 'ContractFunctionRevertedError' }) ? { name: 'ContractFunctionRevertedError' } : null)
+      })
+      wallet.publicClient.simulateContract
+        .mockResolvedValueOnce({ result: [false, '0x'] })
+        .mockRejectedValueOnce(revertError)
+
+      await expect(wallet.topWallet(recipientAddress)).resolves.toBe(false)
+
+      expect(wallet.publicClient.simulateContract).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ functionName: 'genericCall' })
+      )
+      expect(wallet.publicClient.simulateContract).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ functionName: 'topWallet', args: [recipientAddress], account: adminAddress })
+      )
+      expect(wallet.sendTransaction).not.toHaveBeenCalled()
+    })
+  })
 })
