@@ -870,6 +870,16 @@ export class Web3Wallet {
     return tx
   }
 
+  _isRevertError(error) {
+    if (!error) return false
+    if (typeof error.walk === 'function' && error.walk(err => err?.name === 'ContractFunctionRevertedError')) {
+      return true
+    }
+    return [error.message, error.shortMessage, error.details].some(
+      msg => typeof msg === 'string' && /VM execution|reverted/i.test(msg)
+    )
+  }
+
   /**
    * top wallet if needed
    * @param {string} address
@@ -901,7 +911,7 @@ export class Web3Wallet {
           })
           .then(() => true)
           .catch(e => {
-            if (e.message.search(/VM execution|reverted/i) >= 0) {
+            if (this._isRevertError(e)) {
               return false
             } else {
               logger.debug('retrying canTopOrError', e.message, { chainId: this.networkId, data: e.data })
@@ -1048,6 +1058,45 @@ export class Web3Wallet {
         functionName: 'topWallet',
         args: [address]
       })
+
+      // simulate genericCall before sending to prevent broadcasting txs where genericCall or the inner faucet call would revert
+      const simulation = await retryAsync(
+        () =>
+          this.publicClient
+            .simulateContract({
+              address: this.proxyContract.address,
+              abi: this.proxyContract.abi,
+              functionName: 'genericCall',
+              args: [this.faucetContract.address, encodedCall, 0],
+              account: this.address
+            })
+            .then(({ result }) => {
+              const [success, returnValue] = Array.isArray(result) ? result : [Boolean(result), undefined]
+              return { success, returnValue }
+            })
+            .catch(e => {
+              if (this._isRevertError(e)) {
+                return { success: false, error: e.message }
+              }
+              logger.debug('retrying topWalletFaucet simulation', e.message, {
+                chainId: this.networkId,
+                data: e.data
+              })
+              throw e
+            }),
+        3,
+        500
+      )
+
+      if (!simulation.success) {
+        logger.debug('topWalletFaucet will revert, skipping', {
+          address,
+          wallet: this.name,
+          returnValue: simulation.returnValue,
+          error: simulation.error
+        })
+        return false
+      }
 
       const transaction = this.contractTransaction(this.proxyContract, 'genericCall', [
         this.faucetContract.address,
