@@ -2,14 +2,14 @@
 import crypto from 'crypto'
 import type { Router } from 'express'
 import passport from 'passport'
-import { get, defaults, memoize, omit } from 'lodash'
+import { get, defaults, omit } from 'lodash'
 import { encodeFunctionData } from 'viem'
 import { getClientIp } from '../utils/clientIp'
 import moment from 'moment'
 import type { LoggedUser, StorageAPI, UserRecord, VerificationAPI } from '../../imports/types'
 import { default as AdminWallet } from '../blockchain/MultiWallet'
 import {
-  findFaucetAbuse
+  createCachedFindFaucetAbuse
   // findGDTx
 } from '../blockchain/explorer'
 import { onlyInEnv, wrapAsync } from '../utils/helpers'
@@ -63,7 +63,7 @@ export const deleteFaceId = async (fvSigner, enrollmentIdentifier, user, storage
 
 // try to cache responses from faucet abuse to prevent 500 errors from server
 // if same user keep requesting.
-const cachedFindFaucetAbuse = memoize(findFaucetAbuse)
+const cachedFindFaucetAbuse = createCachedFindFaucetAbuse()
 const clearMemoizedFaucetAbuse = async () => {
   if (cachedFindFaucetAbuse.cache) {
     cachedFindFaucetAbuse.cache.clear()
