@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { isArray } from 'lodash'
+import { isArray, memoize } from 'lodash'
 import logger from '../../imports/logger'
 import { retry as retryAttempt, fallback } from '../utils/async'
 import { default as getNetworks } from '../networks'
@@ -104,6 +104,21 @@ export const findFaucetAbuse = async (address, chainId) => {
   )
 
   return foundAbuse
+}
+
+export const createCachedFindFaucetAbuse = (fn = findFaucetAbuse) => {
+  const cacheKey = (address, chainId) => `${String(address || '').toLowerCase()}:${chainId}`
+  const cached = memoize((address, chainId) => {
+    const key = cacheKey(address, chainId)
+    const promise = fn(address, chainId).catch(e => {
+      if (cached.cache.get(key) === promise) {
+        cached.cache.delete(key)
+      }
+      throw e
+    })
+    return promise
+  }, cacheKey)
+  return cached
 }
 
 export const findGDTx = async (address, chainId, gdAddress) => {
