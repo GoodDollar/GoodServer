@@ -1581,8 +1581,11 @@ export class Web3Wallet {
       //reset nonce on every error, on celo we dont get nonce errors
       let netNonce = parseInt(await this.publicClient.getTransactionCount({ address: currentAddress }))
 
+      const isTimeoutError =
+        e.name === 'WaitForTransactionReceiptTimeoutError' || /time\s*out|timed\s*out/i.test(e.message || '')
+
       //check if tx did go through after timeout or not
-      if (txHash && e.message.toLowerCase().includes('timeout')) {
+      if (txHash && isTimeoutError) {
         // keeping address locked for another 30 seconds
         retryAsync(
           async attempt => {
@@ -1635,8 +1638,8 @@ export class Web3Wallet {
           if (!lockReleased) this.txManager.unlock(currentAddress, netNonce)
           logger.error('retryAsync for timeout tx failed', e.message, e, { txHash })
         })
-        // return assuming tx will mine
-        return
+        // return assuming tx will mine (truthy so callers like topWallet don't fall back and send a duplicate tx)
+        return { transactionHash: txHash, status: true, timedOut: true }
       } else if (
         retry &&
         (e.message.toLowerCase().includes('nonce') ||
