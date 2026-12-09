@@ -14,7 +14,7 @@ We use
 
 ## Shared-IP enforcement
 
-Set `TRUST_PROXY_HOPS` to match the actual trusted ingress path. Before changing it, verify the forwarding chain on each ingress path; don't trust arbitrary forwarded headers. Set `MULTI_IP_EXCLUDED_IPS` to a comma-separated list of verified public proxy or service egress IPs that must not be used for shared-IP enforcement. Requests without a usable client IP skip only the shared-IP check; the other faucet and verification checks still run.
+Set `TRUST_PROXY_HOPS` to match the actual trusted ingress path. Use a hop count only if every path to the app has that many trusted hops and ingress sanitizes or safely appends forwarding headers. The minimum-chain check catches missing hops; it cannot establish the trust of supplied forwarding values. Set `MULTI_IP_EXCLUDED_IPS` to a comma-separated list of verified public proxy or service egress IPs that must not be used for shared-IP enforcement. Requests without a usable client IP skip only the shared-IP check; the other faucet and verification checks still run.
 
 ## Blockchain Clients
 

@@ -1,4 +1,4 @@
-import { BlockList, isIP } from 'net'
+import { BlockList, isIP, SocketAddress } from 'net'
 import { getClientIp } from '../../utils/clientIp'
 
 const nonClientAddresses = new BlockList()
@@ -29,16 +29,25 @@ nonClientAddresses.addSubnet('ff00::', 8, 'ipv6')
 
 const family = ip => (isIP(ip) === 4 ? 'ipv4' : 'ipv6')
 
+// Normalize before grouping so equivalent IPv6 spellings share a key.
+const canonicalClientIp = req => {
+  const raw = String(req.ip || '')
+  if (isIP(raw) !== 6) return getClientIp(req)
+  const { address } = new SocketAddress({ address: raw, family: 'ipv6' })
+  return getClientIp({ ip: address })
+}
+
 export async function findMultiIpAccounts(cache, account, req, excludedIps, log) {
-  const ip = getClientIp(req).toLowerCase()
+  const ip = canonicalClientIp(req)
   const proxyHops = req.app?.get('trust proxy')
   const excluded = new BlockList()
   for (const entry of excludedIps.split(',')) {
-    const address = getClientIp({ ip: entry.trim() })
+    const address = canonicalClientIp({ ip: entry.trim() })
     if (isIP(address)) excluded.addAddress(address, family(address))
   }
 
-  // A shorter chain than configured does not establish an end-user address.
+  // The configured ingress must establish the trust boundary. This detects
+  // missing hops only; the length is not evidence that the chain is trusted.
   if (
     !isIP(ip) ||
     nonClientAddresses.check(ip, family(ip)) ||

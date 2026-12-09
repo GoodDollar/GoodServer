@@ -9,6 +9,7 @@ describe('shared-IP enforcement', () => {
     '',
     'invalid',
     '::ffff:127.0.0.1',
+    '::ffff:7f00:1',
     '10.0.0.1',
     '192.0.2.1',
     '198.18.0.1',
@@ -40,13 +41,25 @@ describe('shared-IP enforcement', () => {
 
   test('uses only the resolved IP and does not carry a ban to a new bucket', async () => {
     const sharedAccounts = ['0xabc', '0x1', '0x2', '0x3', '0x4']
-    const cache = makeCache(sharedAccounts)
+    const cache = {
+      updateAndGet: jest.fn().mockImplementation(async ip => ({
+        accounts: ip === '1.1.1.1' ? sharedAccounts : ['0xabc', '0x5']
+      }))
+    }
     const req = { ip: '::ffff:1.1.1.1', headers: { 'x-forwarded-for': '203.0.113.100' } }
 
     await expect(findMultiIpAccounts(cache, account, req, '', log)).resolves.toEqual(sharedAccounts)
     expect(cache.updateAndGet).toHaveBeenCalledWith('1.1.1.1', '0xabc')
 
-    cache.updateAndGet.mockResolvedValueOnce({ accounts: ['0xabc', '0x5'] })
     await expect(findMultiIpAccounts(cache, account, { ip: '8.8.4.4' }, '', log)).resolves.toBeUndefined()
+    expect(cache.updateAndGet).toHaveBeenNthCalledWith(2, '8.8.4.4', '0xabc')
+  })
+
+  test('uses the same bucket for equivalent IPv6 spellings', async () => {
+    const cache = makeCache([])
+    await findMultiIpAccounts(cache, account, { ip: '2606:4700:4700:0000:0:0:0:1111' }, '', log)
+    await findMultiIpAccounts(cache, account, { ip: '2606:4700:4700::1111' }, '', log)
+    expect(cache.updateAndGet).toHaveBeenNthCalledWith(1, '2606:4700:4700::1111', '0xabc')
+    expect(cache.updateAndGet).toHaveBeenNthCalledWith(2, '2606:4700:4700::1111', '0xabc')
   })
 })
