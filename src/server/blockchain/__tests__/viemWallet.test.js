@@ -484,6 +484,30 @@ describe('viem wallet', () => {
         expect.any(Object)
       )
     })
+
+    test.each([
+      ['withTimeout', new Error('XdcAdminWallet tx timeout')],
+      [
+        'WaitForTransactionReceiptTimeoutError',
+        Object.assign(new Error('Timed out while waiting for transaction with hash "0xpending" to be confirmed.'), {
+          name: 'WaitForTransactionReceiptTimeoutError'
+        })
+      ]
+    ])('returns pending tx result without retrying when broadcast tx hits %s', async (_label, timeoutError) => {
+      wallet.publicClient.getTransactionReceipt = jest.fn().mockResolvedValue({ status: 'success' })
+      wallet._sendViemTransaction.mockImplementationOnce(async (_tx, _address, _params, _callbacks, context) => {
+        context.onTxHash('0xpending')
+        context.release()
+        throw timeoutError
+      })
+
+      await expect(wallet.sendTransaction(tx, {}, { gas: 21000, from: address })).resolves.toEqual({
+        transactionHash: '0xpending',
+        status: true,
+        timedOut: true
+      })
+      expect(wallet._sendViemTransaction).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('transaction submission', () => {
@@ -690,6 +714,23 @@ describe('viem wallet', () => {
         expect.objectContaining({ functionName: 'topWallet', args: [recipientAddress], account: adminAddress })
       )
       expect(wallet.sendTransaction).not.toHaveBeenCalled()
+    })
+    test('does not fall back to proxyContract.topWallet when topWalletFaucet tx times out after broadcast', async () => {
+      wallet.publicClient.simulateContract.mockResolvedValue({ result: [true, '0x'] })
+      wallet.sendTransaction.mockResolvedValueOnce({
+        transactionHash: '0xpendingfaucet',
+        status: true,
+        timedOut: true
+      })
+
+      await expect(wallet.topWallet(recipientAddress)).resolves.toEqual({
+        transactionHash: '0xpendingfaucet',
+        status: true,
+        timedOut: true
+      })
+
+      expect(wallet.publicClient.simulateContract).toHaveBeenCalledTimes(1)
+      expect(wallet.sendTransaction).toHaveBeenCalledTimes(1)
     })
   })
 })
