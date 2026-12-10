@@ -49,10 +49,10 @@ export class MultiWallet {
     return this.mainWallet.signMessage(message)
   }
 
-  async banInFaucet(account, chainId = 'all', log = multiLogger) {
-    const runTx = wallet => wallet.banInFaucet(account, log)
+  async banInFaucet(accounts, chainId = 'all', log = multiLogger) {
+    const runTx = wallet => wallet.banInFaucet(accounts, log)
 
-    log.debug('MultiWallet: banInFaucet request:', { account, chainId })
+    log.debug('MultiWallet: banInFaucet request:', { accounts, chainId })
     if (chainId === 'all') {
       // ban on chains that have ubi
       const results = await Promise.all(
