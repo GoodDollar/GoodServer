@@ -80,7 +80,7 @@ const checkMultiIpAccounts = async (account, ip, logger) => {
   const record = await ipcache.updateAndGet(ip.toLowerCase(), account.toLowerCase())
   logger.debug('checkMultiIpAccounts:', { record })
   const { accounts } = record
-  if (accounts.length >= 5) {
+  if (accounts.length >= 10) {
     logger.debug('checkMultiIpAccounts:', { ip, account, accounts })
     accounts.forEach(addr => (faucetAddressBlocked[addr] = faucetAddressBlocked[addr] || Date.now()))
     return accounts
@@ -767,24 +767,29 @@ const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
 
       if (foundAbuse) {
         log.warn('faucet abuse found:', foundAbuse)
+        AdminWallet.banInFaucet([user.gdAddress], 'all', log).catch(e => {
+          log.error('findFaucetAbuse banInFaucet failed:', e.message, e, {
+            address: user.gdAddress
+          })
+        })
         return res.json({ ok: -1, error: 'faucet abuse: ' + foundAbuse.hash })
       }
 
-      const foundMultiIpAccounts = await checkMultiIpAccounts(user.gdAddress, clientIp, log)
-      if (foundMultiIpAccounts) {
-        log.warn('faucet multiip abuse found:', foundMultiIpAccounts.length, new Error('faucet multiip abuse'), {
-          foundMultiIpAccounts,
-          clientIp,
-          account: user.gdAddress
-        })
-        AdminWallet.banInFaucet(foundMultiIpAccounts, 'all', log).catch(e => {
-          log.error('findFaucetAbuse banInFaucet failed:', e.message, e, {
-            address: user.gdAddress,
-            foundMultiIpAccounts
-          })
-        })
-        return res.json({ ok: -1, error: 'faucet multi abuse' })
-      }
+      // const foundMultiIpAccounts = await checkMultiIpAccounts(user.gdAddress, clientIp, log)
+      // if (foundMultiIpAccounts) {
+      //   log.warn('faucet multiip abuse found:', foundMultiIpAccounts.length, new Error('faucet multiip abuse'), {
+      //     foundMultiIpAccounts,
+      //     clientIp,
+      //     account: user.gdAddress
+      //   })
+      //   AdminWallet.banInFaucet(foundMultiIpAccounts, 'all', log).catch(e => {
+      //     log.error('findFaucetAbuse banInFaucet failed:', e.message, e, {
+      //       address: user.gdAddress,
+      //       foundMultiIpAccounts
+      //     })
+      //   })
+      //   return res.json({ ok: -1, error: 'faucet multi abuse' })
+      // }
 
       try {
         let txPromise = AdminWallet.topWallet(user.gdAddress, chainId, log)
