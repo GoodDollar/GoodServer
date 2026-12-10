@@ -19,6 +19,6 @@ export const IpAccountsCacheSchema = new Schema(
   },
   { minimize: false }
 )
-IpAccountsCacheSchema.index({ timestamp: 1 }, { expireAfterSeconds: 30 * 24 * 60 * 60 }) //1 month
+IpAccountsCacheSchema.index({ timestamp: 1 }, { expireAfterSeconds: 1 * 24 * 60 * 60 }) //1 day
 
 export default mongoose.model(MODEL_IPCACHE, IpAccountsCacheSchema)
