@@ -30,6 +30,7 @@ import { syncUserEmail } from '../storage/addUserSteps'
 import { normalizeIdentifiers } from './utils/utils.js'
 
 import ipcache from '../db/mongo/ipcache-provider.js'
+import { findMultiIpAccounts } from './utils/multiIpAccounts'
 import { DelayedTaskStatus } from '../db/mongo/models/delayed-task.js'
 
 // currently faces stay until they expire, no option for user to delete their face record
@@ -74,42 +75,8 @@ const clearMemoizedFaucetAbuse = async () => {
 }
 if (conf.env !== 'test') setInterval(clearMemoizedFaucetAbuse, 60 * 60 * 1000) // clear every 1 hour
 
-let faucetAddressBlocked = {}
-const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000
-const checkMultiIpAccounts = async (account, ip, logger) => {
-  const record = await ipcache.updateAndGet(ip.toLowerCase(), account.toLowerCase())
-  logger.debug('checkMultiIpAccounts:', { record })
-  const { accounts } = record
-  if (accounts.length >= 5) {
-    logger.debug('checkMultiIpAccounts:', { ip, account, accounts })
-    accounts.forEach(addr => (faucetAddressBlocked[addr] = faucetAddressBlocked[addr] || Date.now()))
-    return accounts
-  }
-  if (faucetAddressBlocked[account]) {
-    return accounts
-  }
-  return undefined
-}
-
-if (conf.env !== 'test')
-  setInterval(
-    () => {
-      let cleared = 0
-      Object.keys(faucetAddressBlocked).forEach(addr => {
-        if (faucetAddressBlocked[addr] + SEVEN_DAYS <= Date.now()) {
-          cleared += 1
-          delete faucetAddressBlocked[addr]
-        }
-      })
-      console.log(
-        'cleaning faucetAddressBlocked after 7 days. total addresses:',
-        Object.keys(faucetAddressBlocked).length,
-        'cleared:',
-        cleared
-      )
-    },
-    24 * 60 * 60 * 1000
-  ) // clear every 1 day (24 hours)
+const checkMultiIpAccounts = (account, req, log) =>
+  findMultiIpAccounts(ipcache, account, req, conf.multiIpExcludedIps, log)
 
 const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
   /**
@@ -243,7 +210,7 @@ const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
 
       try {
         if (conf.fvIpCheckEnabled) {
-          const foundMultiIpAccounts = await checkMultiIpAccounts(user.gdAddress, clientIp, log)
+          const foundMultiIpAccounts = await checkMultiIpAccounts(user.gdAddress, req, log)
           if (foundMultiIpAccounts) {
             log.warn('session token denied:', foundMultiIpAccounts.length, new Error('session token denied'), {
               foundMultiIpAccounts,
@@ -322,7 +289,7 @@ const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
 
       try {
         if (conf.fvIpCheckEnabled) {
-          const foundMultiIpAccounts = await checkMultiIpAccounts(user.gdAddress, clientIp, log)
+          const foundMultiIpAccounts = await checkMultiIpAccounts(user.gdAddress, req, log)
           if (foundMultiIpAccounts) {
             log.warn('fv session denied:', foundMultiIpAccounts.length, new Error('fv session denied'), {
               foundMultiIpAccounts,
@@ -770,7 +737,7 @@ const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
         return res.json({ ok: -1, error: 'faucet abuse: ' + foundAbuse.hash })
       }
 
-      const foundMultiIpAccounts = await checkMultiIpAccounts(user.gdAddress, clientIp, log)
+      const foundMultiIpAccounts = await checkMultiIpAccounts(user.gdAddress, req, log)
       if (foundMultiIpAccounts) {
         log.warn('faucet multiip abuse found:', foundMultiIpAccounts.length, new Error('faucet multiip abuse'), {
           foundMultiIpAccounts,

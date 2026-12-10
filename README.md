@@ -12,6 +12,10 @@ We use
 - choose the network (see "Celo Fork Tests" below for the local fork used by the tests)
 - fill the mnemonic that was used to deploy contracts
 
+## Shared-IP enforcement
+
+Set `TRUST_PROXY_HOPS` to match the actual trusted ingress path. Use a hop count only if every path to the app has that many trusted hops and ingress sanitizes or safely appends forwarding headers. The minimum-chain check catches missing hops; it cannot establish the trust of supplied forwarding values. Set `MULTI_IP_EXCLUDED_IPS` to a comma-separated list of verified public proxy or service egress IPs that must not be used for shared-IP enforcement. Requests without a usable client IP skip only the shared-IP check; the other faucet and verification checks still run.
+
 ## Blockchain Clients
 
 - Admin wallets use viem clients from `@goodwidget/core/viemFallbackClient`.

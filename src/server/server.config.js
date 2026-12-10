@@ -704,6 +704,12 @@ const conf = convict({
     env: 'ONRAMPER_URL_SIGNING_SECRET',
     default: ''
   },
+  multiIpExcludedIps: {
+    doc: 'Comma-separated infrastructure IPs that must not count toward shared-IP enforcement',
+    format: String,
+    env: 'MULTI_IP_EXCLUDED_IPS',
+    default: ''
+  },
   fvIpCheckEnabled: {
     doc: 'Enable IP check for face verification',
     format: Boolean,
