@@ -1,10 +1,11 @@
 // @flow
 
+import { create as createAxios } from 'axios'
 import MockAdapter from 'axios-mock-adapter'
 import { first, last, mapValues, omit, toPairs } from 'lodash'
 
 import Config from '../../server.config'
-import OnGage from '../ongage'
+import OnGage, { OnGage as OnGageClient } from '../ongage'
 import createMockingHelper from './__util__'
 import { levelConfigs } from '../../../imports/logger/options'
 
@@ -51,9 +52,113 @@ describe('OnGage', () => {
 
     const getRequest = first(mock.history.get)
 
-    expect(getRequest.headers).toHaveProperty('X_USERNAME', Config.ongageKey)
-    expect(getRequest.headers).toHaveProperty('X_PASSWORD', Config.ongageSecret)
-    expect(getRequest.headers).toHaveProperty('X_ACCOUNT_CODE', Config.ongageAccount)
+    if (Config.ongageApiKey || (Config.ongageKey && !Config.ongageSecret)) {
+      expect(getRequest.baseURL).toBe('https://api.ongage.com/api')
+      expect(getRequest.headers).toHaveProperty('x-api-key', Config.ongageApiKey || Config.ongageKey)
+      expect(getRequest.headers).not.toHaveProperty('X_USERNAME')
+      expect(getRequest.headers).not.toHaveProperty('X_PASSWORD')
+      expect(getRequest.headers).not.toHaveProperty('X_ACCOUNT_CODE')
+    } else {
+      expect(getRequest.headers).toHaveProperty('X_USERNAME', Config.ongageKey)
+      expect(getRequest.headers).toHaveProperty('X_PASSWORD', Config.ongageSecret)
+      expect(getRequest.headers).toHaveProperty('X_ACCOUNT_CODE', Config.ongageAccount)
+    }
+  })
+
+  test('should authorize with API key and api.ongage.com endpoint', async () => {
+    const loggerMock = createLoggerMock()
+    const apiKey = 'fake-ongage-api-key'
+    const client = new OnGageClient(
+      {
+        ...Config,
+        ongageUrl: 'https://api.ongage.com/api',
+        ongageApiKey: apiKey
+      },
+      createAxios,
+      loggerMock
+    )
+    const clientMock = new MockAdapter(client.http)
+    const clientHelper = createMockingHelper(clientMock)
+
+    try {
+      clientHelper.mockSuccessGetContact(contactId)
+      await client.getContactById(contactId)
+
+      const getRequest = first(clientMock.history.get)
+
+      expect(getRequest.baseURL).toBe('https://api.ongage.com/api')
+      expect(getRequest.headers).toHaveProperty('x-api-key', apiKey)
+      expect(getRequest.headers).not.toHaveProperty('X_USERNAME')
+      expect(getRequest.headers).not.toHaveProperty('X_PASSWORD')
+      expect(getRequest.headers).not.toHaveProperty('X_ACCOUNT_CODE')
+    } finally {
+      clientMock.restore()
+    }
+  })
+
+  test('should switch legacy api.ongage.net URL to api.ongage.com when using API key', () => {
+    const loggerMock = createLoggerMock()
+    const apiKey = 'fake-ongage-api-key'
+    const client = new OnGageClient(
+      {
+        ...Config,
+        ongageUrl: 'https://api.ongage.net/1234/api',
+        ongageApiKey: apiKey
+      },
+      createAxios,
+      loggerMock
+    )
+
+    expect(client.http.defaults.baseURL).toBe('https://api.ongage.com/1234/api')
+    expect(client.http.defaults.headers['x-api-key']).toBe(apiKey)
+    expect(loggerMock.debug).toHaveBeenCalledWith('Initialized OnGage client with the options:', {
+      baseURL: 'https://api.ongage.com/1234/api',
+      timeout: Config.ongageTimeout,
+      authMethod: 'api-key'
+    })
+  })
+
+  test('should use ongageKey as API key when ongageSecret is empty', () => {
+    const loggerMock = createLoggerMock()
+    const client = new OnGageClient(
+      {
+        ...Config,
+        ongageApiKey: '',
+        ongageKey: Config.ongageKey,
+        ongageSecret: ''
+      },
+      createAxios,
+      loggerMock
+    )
+
+    expect(client.http.defaults.baseURL).toBe('https://api.ongage.com/api')
+    expect(client.http.defaults.headers['x-api-key']).toBe(Config.ongageKey)
+    expect(client.http.defaults.headers.X_USERNAME).toBeUndefined()
+    expect(client.http.defaults.headers.X_PASSWORD).toBeUndefined()
+  })
+
+  test('should fall back to legacy auth headers when API key is not configured', () => {
+    const loggerMock = createLoggerMock()
+    const client = new OnGageClient(
+      {
+        ...Config,
+        ongageUrl: 'https://api.ongage.net/api',
+        ongageApiKey: ''
+      },
+      createAxios,
+      loggerMock
+    )
+
+    expect(client.http.defaults.baseURL).toBe('https://api.ongage.net/api')
+    expect(client.http.defaults.headers['x-api-key']).toBeUndefined()
+    expect(client.http.defaults.headers.X_USERNAME).toBe(Config.ongageKey)
+    expect(client.http.defaults.headers.X_PASSWORD).toBe(Config.ongageSecret)
+    expect(client.http.defaults.headers.X_ACCOUNT_CODE).toBe(Config.ongageAccount)
+    expect(loggerMock.debug).toHaveBeenCalledWith('Initialized OnGage client with the options:', {
+      baseURL: 'https://api.ongage.net/api',
+      timeout: Config.ongageTimeout,
+      authMethod: 'legacy'
+    })
   })
 
   test('should substitute params to url', async () => {
