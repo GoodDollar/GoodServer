@@ -277,22 +277,28 @@ const conf = convict({
     doc: 'ongage URL',
     format: '*',
     env: 'ONGAGE_URL',
-    default: 'https://api.ongage.net/api'
+    default: 'https://api.ongage.com/api'
+  },
+  ongageApiKey: {
+    doc: 'ongage API key',
+    format: String,
+    env: 'ONGAGE_API_KEY',
+    default: ''
   },
   ongageAccount: {
-    doc: 'ongage account code',
+    doc: 'ongage account code (legacy auth)',
     format: '*',
     env: 'ONGAGE_ACCOUNT_CODE',
     default: 'gooddollar_limited'
   },
   ongageKey: {
-    doc: 'ongage user/key',
+    doc: 'ongage API key or legacy username',
     format: String,
     env: 'ONGAGE_KEY',
     default: ''
   },
   ongageSecret: {
-    doc: 'ongage secret/password',
+    doc: 'ongage secret/password (legacy auth)',
     format: String,
     env: 'ONGAGE_SECRET',
     default: ''
