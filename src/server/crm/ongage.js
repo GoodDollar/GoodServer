@@ -11,7 +11,7 @@ import { type UserRecord } from '../../imports/types'
 import { userRecordToContact, type Contact } from './api'
 import { shouldUpdateEmail } from './utils'
 
-class OnGage implements CrmApi {
+export class OnGage implements CrmApi {
   http = null
   log = null
   contactDefaults = {}
@@ -245,24 +245,62 @@ class OnGage implements CrmApi {
 
   /** @private */
   _configureClient(Config, log) {
-    const { ongageUrl, ongageAccount, ongageKey, ongageSecret, ongageTimeout } = Config
+    const { ongageUrl, ongageAccount, ongageApiKey, ongageKey, ongageSecret, ongageTimeout } = Config
+    const apiKey = ongageApiKey || (ongageKey && !ongageSecret ? ongageKey : '')
+    const baseURL = this._resolveBaseUrl(ongageUrl, Boolean(apiKey))
+
+    const authHeaders = apiKey
+      ? { 'x-api-key': apiKey }
+      : {
+          X_USERNAME: ongageKey,
+          X_PASSWORD: ongageSecret,
+          X_ACCOUNT_CODE: ongageAccount
+        }
 
     const httpClientOptions = {
       validateStatus: status => status < 300,
-      baseURL: ongageUrl,
+      baseURL,
       timeout: ongageTimeout,
 
       headers: {
-        X_USERNAME: ongageKey,
-        X_PASSWORD: ongageSecret,
-        X_ACCOUNT_CODE: ongageAccount,
+        ...authHeaders,
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest'
       }
     }
 
-    log.debug('Initialized OnGage client with the options:', httpClientOptions)
+    log.debug('Initialized OnGage client with the options:', {
+      baseURL,
+      timeout: ongageTimeout,
+      authMethod: apiKey ? 'api-key' : 'legacy'
+    })
     return httpClientOptions
+  }
+
+  /** @private */
+  _resolveBaseUrl(ongageUrl, useApiKey) {
+    const defaultUrl = useApiKey ? 'https://api.ongage.com/api' : 'https://api.ongage.net/api'
+
+    if (!ongageUrl) {
+      return defaultUrl
+    }
+
+    if (!useApiKey) {
+      return ongageUrl
+    }
+
+    try {
+      const parsedUrl = new URL(ongageUrl)
+
+      if (parsedUrl.hostname === 'api.ongage.net') {
+        parsedUrl.hostname = 'api.ongage.com'
+        return parsedUrl.toString()
+      }
+    } catch {
+      // keep original URL if it cannot be parsed
+    }
+
+    return ongageUrl
   }
 
   /** @private */
