@@ -4,6 +4,7 @@ import MockAdapter from 'axios-mock-adapter'
 import { omit, invokeMap, map } from 'lodash'
 import { ZoomLicenseType } from '../../../verification/utils/constants'
 import createEnrollmentProcessor from '../EnrollmentProcessor'
+import Config from '../../../server.config'
 import AdminWallet from '../../../blockchain/MultiWallet'
 import OnGage from '../../../crm/ongage'
 
@@ -222,6 +223,69 @@ describe('EnrollmentProcessor', () => {
     expect(whitelistUserMock).toHaveBeenCalledWith(gdAddress, gdAddress, 1234, expect.anything())
     expect(topWalletMock).toHaveBeenCalledWith(gdAddress, 'all', expect.anything())
     expect(whitelistContactMock.mock.calls[0][0]).toBe(crmId)
+  })
+
+  test('enroll() returns success before timeout when on-chain whitelisting is slow and continues in background', async () => {
+    helper.mockEnrollmentNotFound(enrollmentIdentifier)
+    helper.mockSuccessEnrollment(enrollmentIdentifier)
+    helper.mockEmptyResultsFaceSearch(enrollmentIdentifier)
+    helper.mock3dDatabaseEnrollmentSuccess(enrollmentIdentifier)
+
+    const originalTimeout = Config.whitelistWaitTimeoutMs
+    Config.whitelistWaitTimeoutMs = 30
+
+    let resolveWhitelist
+    whitelistUserMock.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveWhitelist = resolve
+        })
+    )
+
+    try {
+      const result = await enrollmentProcessor.enroll(user, enrollmentIdentifier, payload)
+
+      expect(result).toHaveProperty('success', true)
+      expect(result).toHaveProperty('enrollmentResult.isVerified', true)
+      expect(updateUserMock).toHaveBeenCalledWith({ identifier: user.loggedInAs, isVerified: true })
+      expect(whitelistUserMock).toHaveBeenCalled()
+      expect(topWalletMock).not.toHaveBeenCalled()
+
+      resolveWhitelist(true)
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      expect(topWalletMock).toHaveBeenCalledWith(user.gdAddress, 'all', expect.anything())
+    } finally {
+      Config.whitelistWaitTimeoutMs = originalTimeout
+    }
+  })
+
+  test('enroll() returns immediately when request time budget is already exhausted', async () => {
+    helper.mockEnrollmentNotFound(enrollmentIdentifier)
+    helper.mockSuccessEnrollment(enrollmentIdentifier)
+    helper.mockEmptyResultsFaceSearch(enrollmentIdentifier)
+    helper.mock3dDatabaseEnrollmentSuccess(enrollmentIdentifier)
+
+    let resolveWhitelist
+    whitelistUserMock.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveWhitelist = resolve
+        })
+    )
+
+    const pastStartTime = Date.now() - (Config.whitelistWaitTimeoutMs + 1000)
+    const result = await enrollmentProcessor.enroll(user, enrollmentIdentifier, payload, null, pastStartTime)
+
+    expect(result).toHaveProperty('success', true)
+    expect(result).toHaveProperty('enrollmentResult.isVerified', true)
+    expect(whitelistUserMock).toHaveBeenCalled()
+    expect(topWalletMock).not.toHaveBeenCalled()
+
+    resolveWhitelist(true)
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(topWalletMock).toHaveBeenCalledWith(user.gdAddress, 'all', expect.anything())
   })
 
   test('enroll() enqueues task to auto dispose enrollment once auth period passed on success', async () => {

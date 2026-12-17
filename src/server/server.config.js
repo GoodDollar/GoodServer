@@ -680,6 +680,12 @@ const conf = convict({
     env: 'WHITELIST_CHAINID',
     default: 42220
   },
+  whitelistWaitTimeoutMs: {
+    doc: 'Max total request time (ms) to wait for on-chain whitelisting before returning success',
+    format: 'nat',
+    env: 'WHITELIST_WAIT_TIMEOUT_MS',
+    default: 25000
+  },
   forceFaucetCall: {
     doc: 'If user has enough gas to call faucet dont call faucet for them',
     format: Boolean,

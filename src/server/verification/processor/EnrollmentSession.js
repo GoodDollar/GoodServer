@@ -31,7 +31,7 @@ export default class EnrollmentSession {
     bindAll(this, 'onEnrollmentProcessing', '_logWrap')
   }
 
-  async enroll(payload: any): Promise<any> {
+  async enroll(payload: any, requestStartTime: number = Date.now()): Promise<any> {
     const { log, user, provider, enrollmentIdentifier, onEnrollmentProcessing } = this
     let result = { success: true }
 
@@ -55,7 +55,7 @@ export default class EnrollmentSession {
 
       log.info('Enrollment session completed with result:', enrollmentResult)
 
-      await this.onEnrollmentCompleted()
+      await this.onEnrollmentCompleted(requestStartTime)
       assign(result, { enrollmentResult })
     } catch (exception) {
       const { response, message } = exception
@@ -121,7 +121,7 @@ export default class EnrollmentSession {
     }
   }
 
-  async onEnrollmentCompleted() {
+  async onEnrollmentCompleted(requestStartTime: number = Date.now()) {
     const { user, storage, adminApi, log, enrollmentIdentifier, _logWrap } = this
     const { gdAddress, loggedInAs, crmId, chainId } = user
 
@@ -134,12 +134,6 @@ export default class EnrollmentSession {
         'adding facemap to dispose enrollment queue failed:',
         { enrollmentIdentifier },
         {}
-      ),
-
-      _logWrap(
-        () => adminApi.topWallet(gdAddress, 'all', log),
-        'topwallet after fv success',
-        'topwallet after fv failed'
       )
     ]
 
@@ -158,17 +152,60 @@ export default class EnrollmentSession {
 
     log.info('Whitelisting user:', { loggedInAs, gdAddress })
 
-    // wait only for whitelisting to be done successfully
-    await _logWrap(
+    const runWhitelist = _logWrap(
       () => adminApi.whitelistUser(gdAddress, gdAddress, chainId, log),
       'Whitelisting success:',
       'Whitelisting failed:',
       { gdAddress, loggedInAs, chainId },
       { gdAddress, loggedInAs, chainId }
-    )()
+    )
 
-    // dont wait on tasks that can be done in background
+    const runTopWallet = _logWrap(
+      () => adminApi.topWallet(gdAddress, 'all', log),
+      'topwallet after fv success',
+      'topwallet after fv failed'
+    )
+
+    // Start DB, disposal, and CRM tasks in background immediately
     const [updateDatabase] = over(whitelistingTasks)()
+
+    // Start on-chain whitelisting and chain topWallet after it completes
+    const whitelistOnly = runWhitelist()
+    whitelistOnly.then(() => runTopWallet())
+
+    // Wait up to remaining time budget before Heroku's 30s request timeout
+    const elapsed = Date.now() - requestStartTime
+    const remainingMs = Math.max(0, conf.whitelistWaitTimeoutMs - elapsed)
+
+    if (remainingMs > 0) {
+      let timer
+      let timedOut = false
+      const timeoutPromise = new Promise(resolve => {
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve()
+        }, remainingMs)
+      })
+
+      await Promise.race([whitelistOnly, timeoutPromise]).finally(() => clearTimeout(timer))
+
+      if (timedOut) {
+        log.warn('Whitelisting still pending, returning response before timeout:', {
+          gdAddress,
+          loggedInAs,
+          chainId,
+          elapsed,
+          remainingMs
+        })
+      }
+    } else {
+      log.warn('Whitelisting time budget exhausted, continuing in background:', {
+        gdAddress,
+        loggedInAs,
+        chainId,
+        elapsed
+      })
+    }
 
     // should await for DB update while running tests as we're checking was the records updated there
     if (conf.env === 'test') {

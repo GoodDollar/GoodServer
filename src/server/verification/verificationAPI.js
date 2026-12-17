@@ -281,6 +281,7 @@ const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
     passport.authenticate('jwt', { session: false }),
     wrapAsync(async (req, res) => {
       const { user, log, params, body, headers } = req
+      const requestStartTime = Date.now()
       const { origin, host, referer } = headers
 
       const { enrollmentIdentifier } = params
@@ -375,7 +376,7 @@ const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
           log.debug('enrollment validation success:', { v2Identifier, v1Identifier, isV1 })
           const wasWhitelisted = await AdminWallet.lastAuthenticated(gdAddress)
           log.debug('user last authenticated:', { wasWhitelisted, gdAddress })
-          const enrollmentResult = await enrollmentProcessor.enroll(user, v2Identifier, payload, log)
+          const enrollmentResult = await enrollmentProcessor.enroll(user, v2Identifier, payload, log, requestStartTime)
 
           // fetch duplicate expiration
           if (enrollmentResult.success === false && enrollmentResult.enrollmentResult?.isDuplicate) {
