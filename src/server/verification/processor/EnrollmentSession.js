@@ -173,9 +173,10 @@ export default class EnrollmentSession {
     const whitelistOnly = runWhitelist()
     whitelistOnly.then(() => runTopWallet())
 
-    // Wait up to remaining time budget before Heroku's 30s request timeout
+    // Wait up to remaining time budget before Heroku's 30s request timeout (clamped safely below 30s)
+    const maxWaitTimeoutMs = Math.min(conf.whitelistWaitTimeoutMs, 28000)
     const elapsed = Date.now() - requestStartTime
-    const remainingMs = Math.max(0, conf.whitelistWaitTimeoutMs - elapsed)
+    const remainingMs = Math.max(0, maxWaitTimeoutMs - elapsed)
 
     if (remainingMs > 0) {
       let timer

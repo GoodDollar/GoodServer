@@ -681,7 +681,7 @@ const conf = convict({
     default: 42220
   },
   whitelistWaitTimeoutMs: {
-    doc: 'Max total request time (ms) to wait for on-chain whitelisting before returning success',
+    doc: 'Max total request time (ms) to wait for on-chain whitelisting before returning success (clamped to 28000ms)',
     format: 'nat',
     env: 'WHITELIST_WAIT_TIMEOUT_MS',
     default: 25000

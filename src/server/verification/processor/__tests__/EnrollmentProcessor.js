@@ -288,6 +288,29 @@ describe('EnrollmentProcessor', () => {
     expect(topWalletMock).toHaveBeenCalledWith(user.gdAddress, 'all', expect.anything())
   })
 
+  test('enroll() clamps whitelistWaitTimeoutMs below 30s when configured above 28000ms', async () => {
+    helper.mockEnrollmentNotFound(enrollmentIdentifier)
+    helper.mockSuccessEnrollment(enrollmentIdentifier)
+    helper.mockEmptyResultsFaceSearch(enrollmentIdentifier)
+    helper.mock3dDatabaseEnrollmentSuccess(enrollmentIdentifier)
+
+    const originalTimeout = Config.whitelistWaitTimeoutMs
+    Config.whitelistWaitTimeoutMs = 60000
+
+    whitelistUserMock.mockImplementation(() => new Promise(() => {}))
+
+    try {
+      // With 60000ms configured, clamping to 28000ms means 29000ms elapsed exhausts the budget immediately
+      const pastStartTime = Date.now() - 29000
+      const result = await enrollmentProcessor.enroll(user, enrollmentIdentifier, payload, null, pastStartTime)
+
+      expect(result).toHaveProperty('success', true)
+      expect(result).toHaveProperty('enrollmentResult.isVerified', true)
+    } finally {
+      Config.whitelistWaitTimeoutMs = originalTimeout
+    }
+  })
+
   test('enroll() enqueues task to auto dispose enrollment once auth period passed on success', async () => {
     helper.mockEnrollmentNotFound(enrollmentIdentifier)
     helper.mockSuccessEnrollment(enrollmentIdentifier)
