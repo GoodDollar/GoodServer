@@ -281,7 +281,10 @@ const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
     passport.authenticate('jwt', { session: false }),
     wrapAsync(async (req, res) => {
       const { user, log, params, body, headers } = req
-      const requestStartTime = Date.now()
+      const now = Date.now()
+      const routerStartTime = Number(headers['x-request-start'])
+      const requestStartTime =
+        Number.isFinite(routerStartTime) && routerStartTime > 0 ? Math.min(routerStartTime, now) : now
       const { origin, host, referer } = headers
 
       const { enrollmentIdentifier } = params
