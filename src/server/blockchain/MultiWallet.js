@@ -100,7 +100,14 @@ export class MultiWallet {
   }
 
   async whitelistUser(account, did, chainId = null, log = multiLogger) {
-    return Promise.all(this.wallets.map(wallet => wallet.whitelistUser(account, did, chainId, 0, log)))
+    const results = await Promise.allSettled(
+      this.wallets.map(wallet => wallet.whitelistUser(account, did, chainId, 0, log))
+    )
+    const rejected = results.find(r => r.status === 'rejected')
+    if (rejected) {
+      throw rejected.reason
+    }
+    return results.map(r => r.value)
   }
 
   async removeWhitelisted(account) {
