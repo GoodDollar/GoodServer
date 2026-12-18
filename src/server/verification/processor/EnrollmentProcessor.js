@@ -105,10 +105,16 @@ class EnrollmentProcessor {
     return provider.issueToken(customLogger)
   }
 
-  async enroll(user: any, enrollmentIdentifier: string, payload: any, customLogger = null): Promise<any> {
+  async enroll(
+    user: any,
+    enrollmentIdentifier: string,
+    payload: any,
+    customLogger = null,
+    requestStartTime: number = Date.now()
+  ): Promise<any> {
     const session = this.createEnrollmentSession(enrollmentIdentifier, user, customLogger)
 
-    return session.enroll(payload)
+    return session.enroll(payload, requestStartTime)
   }
 
   async enqueueDisposal(user: any, enrollmentIdentifier: string, customLogger = null) {
