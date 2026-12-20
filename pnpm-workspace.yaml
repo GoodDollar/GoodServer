@@ -18,6 +18,8 @@ allowBuilds:
   web3-shh: true
 blockExoticSubdeps: false
 minimumReleaseAge: 4500
+minimumReleaseAgeExclude:
+  - '@gooddollar/kms-ethereum-signing'
 # Pin transitive versions that are newer than minimumReleaseAge allows (published 2026-11-12).
 # Safe to remove after 2026-11-16 ~01:00 UTC, once the newer versions have aged past the window.
 overrides:

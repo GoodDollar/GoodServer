@@ -53,7 +53,7 @@
     "@aws-sdk/client-ses": "~3.1167.0",
     "@axelar-network/axelarjs-sdk": "^0.22.0",
     "@gooddollar/goodprotocol": "^2.3.4",
-    "@gooddollar/kms-ethereum-signing": "^1.0.4",
+    "@gooddollar/kms-ethereum-signing": "^1.1.0",
     "@goodwidget/core": "^0.1.5",
     "@sentry/integrations": "^5.30.0",
     "@sentry/node": "^5.30.0",
