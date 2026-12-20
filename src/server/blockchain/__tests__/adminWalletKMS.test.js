@@ -32,7 +32,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { createAdminWallet } from '../AdminWallet'
 
 const generateWalletAddress = () => privateKeyToAccount(generatePrivateKey()).address
-const useRealKMS = process.env.AWS_SECRET_ACCESS_KEY !== undefined ? true : false
+const useRealKMS = process.env.CELO_FORK_REAL_KMS === 'true' ? true : false
 
 /**
  * Test suite for AdminWallet KMS (AWS Key Management Service) transaction submission
