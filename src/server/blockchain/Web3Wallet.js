@@ -2,7 +2,7 @@
 import Crypto from 'crypto'
 // import viemFallbackClient directly to prevent other packages from being imported inadvertently
 import { createViemFallbackClient } from '@goodwidget/core/viemFallbackClient'
-import { defineChain, encodeFunctionData, formatEther, formatUnits, getContract } from 'viem'
+import { decodeErrorResult, defineChain, encodeFunctionData, formatEther, formatUnits, getContract } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import * as chains from 'viem/chains'
 import HDKey from 'hdkey'
@@ -950,6 +950,10 @@ export class Web3Wallet {
       logger.debug('Topwallet result:', { txHash, address, res, wallet: this.name })
       return res
     } catch (e) {
+      if (typeof e?.message === 'string' && e.message.includes('hasBalance')) {
+        logger.debug('Topwallet reverted with hasBalance, skipping', { txHash, address, wallet: this.name })
+        return false
+      }
       logger.error('Error topWallet', e.message, e, { txHash, address, wallet: this.name })
       throw e
     }
@@ -1123,34 +1127,100 @@ export class Web3Wallet {
       .then(code => Boolean(code && code !== '0x'))
 
     try {
+      const targetAddress = isHelperDeployed ? predictedAddress : this.buygdFactoryContract.address
+      const targetAbi = isHelperDeployed ? BuyGDABI.abi : BuyGDFactoryABI.abi
+      const encodedCall = isHelperDeployed
+        ? encodeFunctionData({
+            abi: [
+              {
+                name: 'swap',
+                type: 'function',
+                inputs: [
+                  {
+                    type: 'uint256',
+                    name: 'minAmount'
+                  },
+                  {
+                    type: 'address',
+                    name: 'gasRefund'
+                  }
+                ]
+              }
+            ],
+            functionName: 'swap',
+            args: [0, this.proxyContract.address]
+          })
+        : encodeFunctionData({
+            abi: [
+              {
+                name: 'createAndSwap',
+                type: 'function',
+                inputs: [
+                  {
+                    type: 'address',
+                    name: 'account'
+                  },
+                  {
+                    type: 'uint256',
+                    name: 'minAmount'
+                  }
+                ]
+              }
+            ],
+            functionName: 'createAndSwap',
+            args: [address, 0]
+          })
+
+      // simulate genericCall before estimating gas and sending tx
+      const simulation = await this.publicClient
+        .simulateContract({
+          address: this.proxyContract.address,
+          abi: this.proxyContract.abi,
+          functionName: 'genericCall',
+          args: [targetAddress, encodedCall, 0],
+          account: this.address
+        })
+        .then(({ result }) => {
+          const [success, returnValue] = Array.isArray(result) ? result : [Boolean(result), undefined]
+          return { success, returnValue }
+        })
+        .catch(e => {
+          const normalized = this._normalizeTransactionError(e)
+          const error =
+            normalized === e && e?.constructor !== Error
+              ? new Error(e.shortMessage || e.message, { cause: e })
+              : normalized
+          return { success: false, error: error.message, exception: error }
+        })
+
+      if (!simulation.success) {
+        let errorMessage = simulation.error
+        if (!errorMessage && simulation.returnValue && simulation.returnValue !== '0x') {
+          try {
+            const decoded = decodeErrorResult({ abi: targetAbi, data: simulation.returnValue })
+            errorMessage = `${decoded.errorName}${decoded.args?.length ? `: ${decoded.args.join(', ')}` : ''}`
+          } catch {
+            errorMessage = simulation.returnValue
+          }
+        }
+        errorMessage = errorMessage || 'swaphelper simulation failed'
+        logger.error('swaphelper simulation failed', {
+          address,
+          predictedAddress,
+          isHelperDeployed,
+          wallet: this.name,
+          error: errorMessage,
+          returnValue: simulation.returnValue
+        })
+        throw simulation.exception || new Error(errorMessage)
+      }
+
       let swapResult
       if (isHelperDeployed) {
         const buygdContract = this.getContract(BuyGDABI.abi, predictedAddress)
-        //simulate tx
         const estimatedGas = await buygdContract.estimateGas
           .swap([0, this.proxyContract.address], { account: this.address })
           .then(_ => parseInt(_) + 200000)
-
-        let encodedCall = encodeFunctionData({
-          abi: [
-            {
-              name: 'swap',
-              type: 'function',
-              inputs: [
-                {
-                  type: 'uint256',
-                  name: 'minAmount'
-                },
-                {
-                  type: 'address',
-                  name: 'gasRefund'
-                }
-              ]
-            }
-          ],
-          functionName: 'swap',
-          args: [0, this.proxyContract.address]
-        })
 
         const transaction = this.contractTransaction(this.proxyContract, 'genericCall', [
           predictedAddress,
@@ -1161,30 +1231,9 @@ export class Web3Wallet {
           void logger.debug('swaphelper swap got txhash:', { estimatedGas, hash, address, wallet: this.name })
         swapResult = await this.sendTransaction(transaction, { onTransactionHash }, { gas: estimatedGas }, true, logger)
       } else {
-        //simulate tx
         const estimatedGas = await this.buygdFactoryContract.estimateGas
           .createAndSwap([address, 0], { account: this.address })
           .then(_ => parseInt(_) + 200000)
-        let encodedCall = encodeFunctionData({
-          abi: [
-            {
-              name: 'createAndSwap',
-              type: 'function',
-              inputs: [
-                {
-                  type: 'address',
-                  name: 'account'
-                },
-                {
-                  type: 'uint256',
-                  name: 'minAmount'
-                }
-              ]
-            }
-          ],
-          functionName: 'createAndSwap',
-          args: [address, 0]
-        })
 
         const transaction = this.contractTransaction(this.proxyContract, 'genericCall', [
           this.buygdFactoryContract.address,
@@ -1200,8 +1249,16 @@ export class Web3Wallet {
 
       return swapResult
     } catch (e) {
-      logger.error('Error swaphelper', e.message, e, { address, predictedAddress, isHelperDeployed, wallet: this.name })
-      throw e
+      const normalized = this._normalizeTransactionError(e)
+      const errorToLog =
+        normalized === e && e?.constructor !== Error ? new Error(e.shortMessage || e.message, { cause: e }) : normalized
+      logger.error('Error swaphelper', errorToLog.message, errorToLog, {
+        address,
+        predictedAddress,
+        isHelperDeployed,
+        wallet: this.name
+      })
+      throw errorToLog
     }
   }
 
