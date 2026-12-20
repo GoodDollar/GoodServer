@@ -2,19 +2,23 @@
 // This must be done before any imports that might trigger MongoDB connection
 // Even when enableMongoLock is false, queueMongo is still imported, which triggers MongoDB connection
 // Uses the shared mock from src/server/db/__mocks__/mongo-db.js
-import conf from '../../server.config'
-
 jest.mock('../../db/mongo-db')
 
 jest.mock('@gooddollar/kms-ethereum-signing', () => {
   if (process.env.CELO_FORK_REAL_KMS === 'true') return jest.requireActual('@gooddollar/kms-ethereum-signing')
   const { generatePrivateKey, privateKeyToAccount } = require('viem/accounts')
-  const account = privateKeyToAccount(generatePrivateKey())
+  const accountsByKeyId = new Map()
+  const getAccount = keyId => {
+    if (!accountsByKeyId.has(keyId)) {
+      accountsByKeyId.set(keyId, privateKeyToAccount(generatePrivateKey()))
+    }
+    return accountsByKeyId.get(keyId)
+  }
   return {
-    getEthereumAddress: jest.fn(async () => account.address),
-    signTransaction: jest.fn(async (_keyId, transaction) => {
+    getEthereumAddress: jest.fn(async keyId => getAccount(keyId).address),
+    signTransaction: jest.fn(async (keyId, transaction) => {
       const { gasLimit, gasPrice, maxFeePerGas, maxPriorityFeePerGas, value, ...params } = transaction
-      return account.signTransaction({
+      return getAccount(keyId).signTransaction({
         ...params,
         gas: BigInt(gasLimit),
         value: BigInt(value ?? 0),
@@ -26,10 +30,31 @@ jest.mock('@gooddollar/kms-ethereum-signing', () => {
   }
 })
 
+jest.mock('@aws-sdk/client-kms', () => {
+  if (process.env.CELO_FORK_REAL_KMS === 'true') return jest.requireActual('@aws-sdk/client-kms')
+  const keyTags = new Map([
+    ['fork-test-key-1', [{ TagKey: 'Environment', TagValue: 'test' }]],
+    ['fork-test-key-2', [{ TagKey: 'Environment', TagValue: 'test' }]],
+    ['fork-other-key', [{ TagKey: 'Environment', TagValue: 'prod' }]]
+  ])
+  return {
+    KMS: jest.fn().mockImplementation(() => ({
+      listKeys: jest.fn(async () => ({
+        Keys: Array.from(keyTags.keys()).map(KeyId => ({ KeyId }))
+      })),
+      listResourceTags: jest.fn(async ({ KeyId }) => ({
+        Tags: keyTags.get(KeyId) || []
+      }))
+    }))
+  }
+})
+
 import './__util__/anvil.setup'
+import conf from '../../server.config'
 import { signTransaction } from '@gooddollar/kms-ethereum-signing'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { createAdminWallet } from '../AdminWallet'
+import { KMSWallet } from '../KMSWallet'
 
 const generateWalletAddress = () => privateKeyToAccount(generatePrivateKey()).address
 const useRealKMS = process.env.CELO_FORK_REAL_KMS === 'true' ? true : false
@@ -50,7 +75,8 @@ const useRealKMS = process.env.CELO_FORK_REAL_KMS === 'true' ? true : false
  * Set CELO_FORK_REAL_KMS=true to require real AWS KMS signing and credentials.
  */
 describe(`AdminWallet KMS Transaction Submission (${useRealKMS ? 'AWS' : 'local signer'})`, () => {
-  const AdminWallet = createAdminWallet(true) // Use KMS
+  let AdminWallet
+  let discoverKeysSpy
 
   const isKMSConfigured = () => {
     return Boolean(conf.kmsKeysTag || conf.kmsKeyIds)
@@ -58,18 +84,33 @@ describe(`AdminWallet KMS Transaction Submission (${useRealKMS ? 'AWS' : 'local 
 
   beforeAll(async () => {
     if (!useRealKMS) {
-      conf.kmsKeyIds = 'fork-test-key'
-      conf.kmsKeysTag = undefined
+      conf.kmsKeyIds = undefined
+      conf.kmsKeysTag = 'Environment=test'
       conf.kmsRegion = 'test'
+    } else {
+      const originalDiscover = KMSWallet.prototype.discoverKeysByTag
+      discoverKeysSpy = jest.spyOn(KMSWallet.prototype, 'discoverKeysByTag').mockImplementation(async function (tag) {
+        try {
+          return await originalDiscover.call(this, tag)
+        } catch (err) {
+          console.error('KMS key discovery failed:', tag, err)
+          throw err
+        }
+      })
     }
     if (!isKMSConfigured()) {
       throw new Error('KMS is not configured. Set KMS_KEY_IDS or KMS_KEYS_TAG to enable KMS tests.')
     }
+    AdminWallet = createAdminWallet(true) // Use KMS
     expect(await AdminWallet.ready).toBe(true)
     expect(AdminWallet.network).toBe('development-celo')
     expect(AdminWallet.publicClient.chain.id).toBe(42220)
     expect(AdminWallet.filledAddresses.length).toBeGreaterThan(0)
   }, 120000) // 2 minute timeout for KMS initialization and blockchain connections
+
+  afterAll(() => {
+    discoverKeysSpy?.mockRestore()
+  })
 
   describe('KMS Configuration', () => {
     test('should detect if KMS is configured', () => {

@@ -1,5 +1,3 @@
-import fs from 'fs'
-import path from 'path'
 import convict from 'convict'
 import dotenv from 'dotenv'
 import formats from 'convict-format-with-validator'
@@ -9,17 +7,6 @@ import getNetworks from './networks'
 import { version, description } from '../../package.json'
 
 export const appName = description.replace(/\s*server\s*/i, '')
-
-let dotenvPath = '.env'
-
-//for jest make sure we load .env.test
-if (process.env.NODE_ENV === 'test') {
-  dotenvPath += '.test'
-
-  if (fs.existsSync(path.resolve(__dirname, '../../.env.test.local'))) {
-    dotenvPath += '.local'
-  }
-}
 
 convict.addFormat({
   name: 'positive-int',
@@ -31,7 +18,10 @@ convict.addFormat({
   coerce: val => parseInt(val, 10)
 })
 convict.addFormats(formats)
-dotenv.config({ path: dotenvPath })
+// Test env files (.env.test.local / .env.test) are loaded in jest.envSetup.js
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config({ path: '.env' })
+}
 
 // Define a schema
 const conf = convict({
