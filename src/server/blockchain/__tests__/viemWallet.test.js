@@ -3,7 +3,14 @@ import { createViemFallbackClient } from '@goodwidget/core/viemFallbackClient'
 import { Web3Wallet } from '../Web3Wallet'
 import conf from '../../server.config'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
-import { encodeFunctionData, parseAbi, zeroHash } from 'viem'
+import {
+  BaseError,
+  ContractFunctionExecutionError,
+  encodeErrorResult,
+  encodeFunctionData,
+  parseAbi,
+  zeroHash
+} from 'viem'
 import { fuse } from 'viem/chains'
 import { createAnvilFork, developmentOwner } from './__util__/anvil'
 import { validateForkConfig, validateLocalRpcUrl } from './__util__/anvil.node.cjs'
@@ -731,6 +738,133 @@ describe('viem wallet', () => {
 
       expect(wallet.publicClient.simulateContract).toHaveBeenCalledTimes(1)
       expect(wallet.sendTransaction).toHaveBeenCalledTimes(1)
+    })
+
+    test('does not log error and returns false when topWallet reverts with hasBalance', async () => {
+      wallet.publicClient.simulateContract
+        .mockResolvedValueOnce({ result: [false, '0x'] })
+        .mockResolvedValueOnce({ result: undefined })
+      wallet.sendTransaction.mockRejectedValueOnce(new Error('execution reverted: hasBalance'))
+
+      const customLogger = {
+        debug: jest.fn(),
+        info: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn()
+      }
+
+      await expect(wallet.topWallet(recipientAddress, customLogger)).resolves.toBe(false)
+
+      expect(customLogger.error).not.toHaveBeenCalled()
+      expect(customLogger.debug).toHaveBeenCalledWith(
+        'Topwallet reverted with hasBalance, skipping',
+        expect.objectContaining({ address: recipientAddress, wallet: wallet.name })
+      )
+    })
+  })
+
+  describe('swaphelper simulation', () => {
+    const adminAddress = '0x1111111111111111111111111111111111111111'
+    const proxyAddress = '0x2222222222222222222222222222222222222222'
+    const factoryAddress = '0x3333333333333333333333333333333333333333'
+    const predictedAddress = '0x4444444444444444444444444444444444444444'
+    const userAddress = '0x5555555555555555555555555555555555555555'
+
+    let wallet
+    let customLogger
+
+    beforeEach(() => {
+      customLogger = {
+        debug: jest.fn(),
+        info: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn()
+      }
+      wallet = Object.assign(Object.create(Web3Wallet.prototype), {
+        name: 'test',
+        networkId: 42220,
+        address: adminAddress,
+        log: customLogger,
+        proxyContract: {
+          address: proxyAddress,
+          abi: parseAbi([
+            'function genericCall(address _contract, bytes _data, uint256 _value) returns (bool success, bytes returnValue)'
+          ])
+        },
+        buygdFactoryContract: {
+          address: factoryAddress,
+          read: { predict: jest.fn().mockResolvedValue(predictedAddress) },
+          estimateGas: { createAndSwap: jest.fn().mockResolvedValue(100000n) }
+        },
+        publicClient: {
+          getBytecode: jest.fn().mockResolvedValue('0x'),
+          simulateContract: jest.fn()
+        },
+        getContract: jest.fn().mockReturnValue({
+          estimateGas: { swap: jest.fn().mockResolvedValue(80000n) }
+        }),
+        sendTransaction: jest.fn().mockResolvedValue({ transactionHash: '0xswap', status: true })
+      })
+    })
+
+    test('simulates genericCall before sending and logs decoded revert reason on inner failure', async () => {
+      const revertData = encodeErrorResult({
+        abi: parseAbi(['error Error(string)']),
+        errorName: 'Error',
+        args: ['no balance']
+      })
+      wallet.publicClient.simulateContract.mockResolvedValueOnce({ result: [false, revertData] })
+
+      await expect(wallet.swaphelper(userAddress, customLogger)).rejects.toThrow('Error: no balance')
+
+      expect(wallet.publicClient.simulateContract).toHaveBeenCalledWith(
+        expect.objectContaining({ functionName: 'genericCall', account: adminAddress })
+      )
+      expect(wallet.buygdFactoryContract.estimateGas.createAndSwap).not.toHaveBeenCalled()
+      expect(wallet.sendTransaction).not.toHaveBeenCalled()
+      expect(customLogger.error).toHaveBeenCalledWith(
+        'swaphelper simulation failed',
+        expect.objectContaining({ error: 'Error: no balance', address: userAddress })
+      )
+      expect(customLogger.error).toHaveBeenCalledWith(
+        'Error swaphelper',
+        'Error: no balance',
+        expect.any(Error),
+        expect.objectContaining({ address: userAddress, predictedAddress, isHelperDeployed: false })
+      )
+    })
+
+    test('normalizes viem ContractFunctionExecutionError from simulation so logger receives plain Error', async () => {
+      const viemError = new ContractFunctionExecutionError(new BaseError('execution reverted'), {
+        abi: [],
+        address: proxyAddress,
+        functionName: 'genericCall'
+      })
+      wallet.publicClient.simulateContract.mockRejectedValueOnce(viemError)
+
+      await expect(wallet.swaphelper(userAddress, customLogger)).rejects.toThrow(viemError.shortMessage)
+
+      const loggedError = customLogger.error.mock.calls[1][2]
+      expect(loggedError.constructor).toBe(Error)
+    })
+
+    test('estimates gas and sends transaction when genericCall simulation succeeds', async () => {
+      wallet.publicClient.getBytecode.mockResolvedValueOnce('0x6001')
+      wallet.publicClient.simulateContract.mockResolvedValueOnce({ result: [true, '0x'] })
+
+      await expect(wallet.swaphelper(userAddress, customLogger)).resolves.toEqual({
+        transactionHash: '0xswap',
+        status: true
+      })
+
+      expect(wallet.publicClient.simulateContract).toHaveBeenCalledTimes(1)
+      expect(wallet.sendTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({ to: proxyAddress }),
+        expect.objectContaining({ onTransactionHash: expect.any(Function) }),
+        { gas: 280000 },
+        true,
+        customLogger
+      )
     })
   })
 })
