@@ -9,6 +9,7 @@ allowBuilds:
   esbuild: true
   husky: true
   keccak: true
+  mongodb-memory-server: true
   protobufjs: true
   secp256k1: true
   utf-8-validate: true
