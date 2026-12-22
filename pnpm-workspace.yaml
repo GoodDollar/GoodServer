@@ -30,7 +30,7 @@ overrides:
   '@aws-sdk/client-kms': 3.1167.0
   '@aws-sdk/client-ses': 3.1167.0
   '@aws-sdk/client-rekognition': 3.1167.0
-  mongoose: 8.24.8
+  mongoose: 8.24.10
   'nodemon@>=2 <3': 3.1.14
   # security: patched versions of transitive deps (see docs/security-triage-2026-11-15.md)
   'protobufjs@<7': 7.6.3

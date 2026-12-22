@@ -170,7 +170,7 @@ overrides:
   '@aws-sdk/client-kms': 3.1167.0
   '@aws-sdk/client-ses': 3.1167.0
   '@aws-sdk/client-rekognition': 3.1167.0
-  mongoose: 8.24.8
+  mongoose: 8.24.10
   nodemon@>=2 <3: 3.1.14
   protobufjs@<7: 7.6.3
   toml@<5: 5.0.1
@@ -317,8 +317,8 @@ importers:
         specifier: ^2.29.2
         version: 2.31.0
       mongoose:
-        specifier: 8.24.8
-        version: 8.24.8(supports-color@5.5.0)
+        specifier: 8.24.10
+        version: 8.24.10(supports-color@5.5.0)
       passport:
         specifier: ^0.6.0
         version: 0.6.0
@@ -4877,6 +4877,7 @@ packages:
   glob@13.0.7:
     resolution: {integrity: sha512-wfsFgXQ8A3SEI9XGf7Nl3Y9l7ffSrGh7SUCT7vU/2CzYPep9kjxAn1S40F9OPKxAMGCVl7HtNlJhrCJUeUq83g==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   glob@7.2.3:
     resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}
@@ -6343,8 +6344,8 @@ packages:
       socks:
         optional: true
 
-  mongoose@8.24.8:
-    resolution: {integrity: sha512-p6g/mvvW2PJlC3lgzQJ7PECArfaOTKWJVG/KHf67WYU3MvJ72ZWdv5u7syFRe881IjALMZpKwffNE97G10HTzg==}
+  mongoose@8.24.10:
+    resolution: {integrity: sha512-mvIBeudAZjSXteYMl66KA/2SJoTPAYqkkFLiZK5mzrquNDbDwmtvnK9azSRXKz0TWcCcc5ATG6WiOU0qsp2xNw==}
     engines: {node: '>=16.20.1'}
 
   mpath@0.9.0:
@@ -16351,7 +16352,7 @@ snapshots:
       bson: 7.4.0
       mongodb-connection-string-url: 7.0.3
 
-  mongoose@8.24.8(supports-color@5.5.0):
+  mongoose@8.24.10(supports-color@5.5.0):
     dependencies:
       bson: 6.10.4
       kareem: 2.6.3
