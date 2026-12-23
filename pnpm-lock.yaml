@@ -242,11 +242,11 @@ importers:
         specifier: ^7.0.2
         version: 7.0.2(bufferutil@4.2.0)(encoding@0.1.14)(supports-color@5.5.0)(utf-8-validate@6.0.6)
       axios:
-        specifier: ^1.19.0
-        version: 1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
+        specifier: ^1.22.0
+        version: 1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
       axios-retry:
         specifier: ^4.5.0
-        version: 4.5.0(axios@1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0))
+        version: 4.5.0(axios@1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0))
       bip39-light:
         specifier: ^1.0.7
         version: 1.0.7
@@ -397,7 +397,7 @@ importers:
         version: 1.16.4(encoding@0.1.14)
       axios-mock-adapter:
         specifier: ^1.20.0
-        version: 1.22.0(axios@1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0))
+        version: 1.22.0(axios@1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0))
       babel-jest:
         specifier: ^30.4.1
         version: 30.5.2(@babel/core@8.1.2)(supports-color@5.5.0)
@@ -3385,8 +3385,8 @@ packages:
     peerDependencies:
       axios: 0.x || 1.x
 
-  axios@1.21.1:
-    resolution: {integrity: sha512-6eI5Q/Y4u/Um9dDlsRoq5pY2rxnUTv+L4PpLitnbk/i4jb3MxLZ5CsN5Ih3IysbeRYK4pR+P7qfMsOQl9fwwFQ==}
+  axios@1.22.0:
+    resolution: {integrity: sha512-lVasoE0YvI6ep7jo1dAsukB7lV6VO7uqQZv03ylIc4g7Y2Vamnl0Fim+EBPgp24gUPgqbDXRAMvynAW4KK119g==}
 
   b4a@1.9.1:
     resolution: {integrity: sha512-wQ4kgHP47WD4hWCOU8O5F+uqRpalCJLHxWmuY8KSjg2TttSIe7UP/MRvXHQi7jiV5B6N0aVWnMEZed0rDYtGdg==}
@@ -6855,10 +6855,6 @@ packages:
 
   proxy-from-env@1.1.0:
     resolution: {integrity: sha512-D+zkORCbA9f1tdWRK0RaCR3GPv50cMxcrz4X8k5LTSUD1Dkw47mKJEZQNunItRTkWwgtaUSo1RVFRIG9ZXiFYg==}
-
-  proxy-from-env@2.1.0:
-    resolution: {integrity: sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA==}
-    engines: {node: '>=10'}
 
   pstree.remy@1.1.8:
     resolution: {integrity: sha512-77DZwxQmxKnu3aR542U+X8FypNzbfJ+C5XQDk3uWjWxn6151aIMGthWYRXTqT1E5oJvg+ljaa2OJi+VfvCOQ8w==}
@@ -10861,7 +10857,7 @@ snapshots:
   '@stellar/stellar-sdk@13.3.0(bare-url@2.7.0)(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)':
     dependencies:
       '@stellar/stellar-base': 13.1.0(bare-url@2.7.0)
-      axios: 1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
+      axios: 1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
       bignumber.js: 9.3.1
       eventsource: 2.0.2
       feaxios: 0.0.23
@@ -12612,23 +12608,22 @@ snapshots:
     dependencies:
       possible-typed-array-names: 1.1.0
 
-  axios-mock-adapter@1.22.0(axios@1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)):
+  axios-mock-adapter@1.22.0(axios@1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)):
     dependencies:
-      axios: 1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
+      axios: 1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
       fast-deep-equal: 3.1.3
       is-buffer: 2.0.5
 
-  axios-retry@4.5.0(axios@1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)):
+  axios-retry@4.5.0(axios@1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)):
     dependencies:
-      axios: 1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
+      axios: 1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0)
       is-retry-allowed: 2.2.0
 
-  axios@1.21.1(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0):
+  axios@1.22.0(debug@4.4.3(supports-color@5.5.0))(supports-color@5.5.0):
     dependencies:
       follow-redirects: 1.16.3(debug@4.4.3(supports-color@5.5.0))
       form-data: 4.0.6
       https-proxy-agent: 5.0.1(supports-color@5.5.0)
-      proxy-from-env: 2.1.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -16917,8 +16912,6 @@ snapshots:
       ipaddr.js: 1.9.1
 
   proxy-from-env@1.1.0: {}
-
-  proxy-from-env@2.1.0: {}
 
   pstree.remy@1.1.8: {}
 
