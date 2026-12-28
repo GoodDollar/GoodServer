@@ -840,6 +840,10 @@ const setup = (app: Router, verifier: VerificationAPI, storage: StorageAPI) => {
     requestRateLimiter(3, 1),
     passport.authenticate(['jwt', 'anonymous'], { session: false }),
     wrapAsync(async (req, res) => {
+      res.status(503).json({ ok: -1, error: 'swaphelper is temporarily disabled' })
+      return
+
+      // eslint-disable-next-line no-unreachable
       const log = req.log
       const { account, chainId = 42220 } = req.body || {}
       const gdAddress = account || get(req.user, 'gdAddress')

@@ -19,6 +19,9 @@ import FaucetABI from '@gooddollar/goodprotocol/artifacts/contracts/fuseFaucet/F
 import BuyGDFactoryABI from '@gooddollar/goodprotocol/artifacts/abis/BuyGDCloneFactory.min.json'
 import BuyGDABI from '@gooddollar/goodprotocol/artifacts/abis/BuyGDCloneV2.min.json'
 
+// Include clone error definitions so reverts bubbled through createAndSwap (e.g. NO_BALANCE) decode properly.
+const BuyGDFactoryWithCloneErrorsABI = [...BuyGDFactoryABI.abi, ...BuyGDABI.abi.filter(item => item.type === 'error')]
+
 import conf from '../server.config'
 import logger from '../../imports/logger'
 import { retry as retryAsync, withTimeout } from '../utils/async'
@@ -541,7 +544,7 @@ export class Web3Wallet {
         get(ContractsAddress, `${this.network}.BuyGDFactoryV2`, get(ContractsAddress, `${this.network}.BuyGDFactory`))
       )
       if (buygdAddress) {
-        this.buygdFactoryContract = this.getContract(BuyGDFactoryABI.abi, buygdAddress)
+        this.buygdFactoryContract = this.getContract(BuyGDFactoryWithCloneErrorsABI, buygdAddress)
       }
 
       let nativebalance = await this.publicClient
@@ -1128,7 +1131,7 @@ export class Web3Wallet {
 
     try {
       const targetAddress = isHelperDeployed ? predictedAddress : this.buygdFactoryContract.address
-      const targetAbi = isHelperDeployed ? BuyGDABI.abi : BuyGDFactoryABI.abi
+      const targetAbi = isHelperDeployed ? BuyGDABI.abi : BuyGDFactoryWithCloneErrorsABI
       const encodedCall = isHelperDeployed
         ? encodeFunctionData({
             abi: [
