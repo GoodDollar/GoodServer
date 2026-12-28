@@ -834,6 +834,21 @@ describe('viem wallet', () => {
       )
     })
 
+    test('decodes BuyGD clone errors (NO_BALANCE) when factory helper is not yet deployed', async () => {
+      const revertData = encodeErrorResult({
+        abi: parseAbi(['error NO_BALANCE()']),
+        errorName: 'NO_BALANCE'
+      })
+      wallet.publicClient.simulateContract.mockResolvedValueOnce({ result: [false, revertData] })
+
+      await expect(wallet.swaphelper(userAddress, customLogger)).rejects.toThrow('NO_BALANCE')
+
+      expect(customLogger.error).toHaveBeenCalledWith(
+        'swaphelper simulation failed',
+        expect.objectContaining({ error: 'NO_BALANCE', address: userAddress, isHelperDeployed: false })
+      )
+    })
+
     test('normalizes viem ContractFunctionExecutionError from simulation so logger receives plain Error', async () => {
       const viemError = new ContractFunctionExecutionError(new BaseError('execution reverted'), {
         abi: [],
