@@ -16,6 +16,27 @@ const sanitizeExplorerUrl = rawUrl => {
   }
 }
 
+// Etherscan V2 requires exactly one lowercase chainid parameter. Legacy
+// spellings can conflict with it, so keep those only for other explorers.
+const getExplorerOptions = (rawUrl, params, chainId) => {
+  try {
+    const url = new URL(rawUrl)
+    if (url.hostname === 'api.etherscan.io' && url.pathname.replace(/\/$/, '') === '/v2/api') {
+      url.searchParams.delete('chainId')
+      url.searchParams.delete('chain_id')
+      url.searchParams.set('chainid', String(chainId))
+      const v2Params = { ...params }
+      delete v2Params.chainId
+      delete v2Params.chain_id
+      delete v2Params.chainid
+      return { baseURL: url.toString(), params: v2Params }
+    }
+  } catch {
+    // Leave malformed/legacy URLs to the existing request and fallback handling.
+  }
+  return { baseURL: rawUrl, params }
+}
+
 const normalizeHex = value => (typeof value === 'string' ? value.replace(/^xdc/i, '0x') : value)
 
 const normalizeTx = tx => ({
@@ -44,7 +65,7 @@ export const getExplorerTxs = async (address, chainId, query, from = null, allPa
       .map(u => u.trim())
       .filter(Boolean)
       .map(networkExplorerUrl => {
-        const options = { baseURL: networkExplorerUrl, params }
+        const options = getExplorerOptions(networkExplorerUrl, params, chainId)
         return () =>
           axios
             .get(url, options)
