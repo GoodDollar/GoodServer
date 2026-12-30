@@ -2,7 +2,16 @@
 import Crypto from 'crypto'
 // import viemFallbackClient directly to prevent other packages from being imported inadvertently
 import { createViemFallbackClient } from '@goodwidget/core/viemFallbackClient'
-import { decodeErrorResult, defineChain, encodeFunctionData, formatEther, formatUnits, getContract } from 'viem'
+import {
+  decodeErrorResult,
+  defineChain,
+  encodeFunctionData,
+  formatEther,
+  formatUnits,
+  getContract,
+  keccak256,
+  toBytes
+} from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import * as chains from 'viem/chains'
 import HDKey from 'hdkey'
@@ -626,14 +635,38 @@ export class Web3Wallet {
         return { status: true }
       }
 
-      const [identityRecord, lastAuth] = await Promise.all([
+      const didHash = keccak256(toBytes(did))
+      const [identityRecord, lastAuth, didOwner] = await Promise.all([
         this.identityContract.read.identities([address]),
-        this.identityContract.read.lastAuthenticated([address]).then(parseInt)
+        this.identityContract.read.lastAuthenticated([address]).then(parseInt),
+        typeof this.identityContract.read.didHashToAddress === 'function'
+          ? this.identityContract.read.didHashToAddress([didHash]).catch(() => ADDRESS_ZERO)
+          : Promise.resolve(ADDRESS_ZERO)
       ])
 
-      if (Number(identityRecord[4]) === 1) {
-        // user was already whitelisted in the past, just needs re-authentication
-        return this.authenticateUser(address, log)
+      const isSameDidOwner = Boolean(didOwner) && didOwner.toLowerCase() === address.toLowerCase()
+      const isDifferentDidOwner = Boolean(didOwner) && didOwner !== ADDRESS_ZERO && !isSameDidOwner
+
+      if (Number(identityRecord[4]) === 1 || isSameDidOwner) {
+        // user was already whitelisted in the past, just needs re-authentication / timestamp sync
+        if (lastAuthenticated > 0 && lastAuth >= lastAuthenticated) {
+          return { status: true }
+        }
+        const authTimestamp = lastAuthenticated > 0 && lastAuthenticated > lastAuth ? Number(lastAuthenticated) : 0
+        return authTimestamp > 0
+          ? this.authenticateUser(address, log, authTimestamp)
+          : this.authenticateUser(address, log)
+      }
+
+      if (isDifferentDidOwner) {
+        const error = new Error('did already registered to a different address')
+        log.warn('Whitelisting user skipped: did already registered to a different address', {
+          address,
+          did,
+          didOwner,
+          wallet: this.name
+        })
+        throw error
       }
 
       const onTransactionHash = hash => {
@@ -647,6 +680,52 @@ export class Web3Wallet {
         conf.enableWhitelistAtChain && chainId !== null && lastAuth === 0
           ? [Number(chainId), Number(lastAuthenticated)]
           : []
+
+      // simulate whitelist before sending to avoid broadcasting reverts such as "did already registered"
+      if (typeof this.publicClient?.simulateContract === 'function') {
+        try {
+          await this.publicClient.simulateContract({
+            address: this.proxyContract.address,
+            abi: this.proxyContract.abi,
+            functionName: 'whitelist',
+            args: [address, did, ...txExtraArgs],
+            account: this.address
+          })
+        } catch (simError) {
+          const normalized = this._normalizeTransactionError(simError)
+          const simMessage = String(normalized?.message || simError?.shortMessage || simError?.message || '')
+          if (simMessage.toLowerCase().includes('did already registered')) {
+            const currentDidOwner =
+              typeof this.identityContract.read.didHashToAddress === 'function'
+                ? await this.identityContract.read.didHashToAddress([didHash]).catch(() => ADDRESS_ZERO)
+                : ADDRESS_ZERO
+            if (currentDidOwner && currentDidOwner.toLowerCase() === address.toLowerCase()) {
+              const authTimestamp =
+                lastAuthenticated > 0 && lastAuthenticated > lastAuth ? Number(lastAuthenticated) : 0
+              log.info('whitelist simulation hit did already registered for same address, authenticating instead', {
+                address,
+                did,
+                lastAuth,
+                lastAuthenticated,
+                authTimestamp,
+                wallet: this.name
+              })
+              return authTimestamp > 0
+                ? this.authenticateUser(address, log, authTimestamp)
+                : this.authenticateUser(address, log)
+            }
+            log.warn('whitelist simulation failed: did already registered to a different address', {
+              address,
+              did,
+              didOwner: currentDidOwner,
+              wallet: this.name
+            })
+          }
+          throw normalized === simError && simError?.constructor !== Error
+            ? new Error(simError.shortMessage || simError.message, { cause: simError })
+            : normalized
+        }
+      }
 
       const txPromise = this.sendTransaction(
         this.contractTransaction(this.proxyContract, 'whitelist', [address, did, ...txExtraArgs]),
@@ -677,26 +756,75 @@ export class Web3Wallet {
     }
   }
 
-  async authenticateUser(address: string, customLogger = null): Promise<TransactionReceipt> {
+  async authenticateUser(address: string, customLogger = null, timestamp: number = 0): Promise<TransactionReceipt> {
     const log = customLogger || this.log
 
     try {
-      let encodedCall = encodeFunctionData({
-        abi: [
-          {
-            name: 'authenticate',
-            type: 'function',
-            inputs: [
-              {
-                type: 'address',
-                name: 'account'
-              }
-            ]
-          }
-        ],
-        functionName: 'authenticate',
-        args: [address]
-      })
+      const encodedCall =
+        timestamp > 0
+          ? encodeFunctionData({
+              abi: [
+                {
+                  name: 'authenticateWithTimestamp',
+                  type: 'function',
+                  inputs: [
+                    {
+                      type: 'address',
+                      name: 'account'
+                    },
+                    {
+                      type: 'uint256',
+                      name: 'timestamp'
+                    }
+                  ]
+                }
+              ],
+              functionName: 'authenticateWithTimestamp',
+              args: [address, BigInt(timestamp)]
+            })
+          : encodeFunctionData({
+              abi: [
+                {
+                  name: 'authenticate',
+                  type: 'function',
+                  inputs: [
+                    {
+                      type: 'address',
+                      name: 'account'
+                    }
+                  ]
+                }
+              ],
+              functionName: 'authenticate',
+              args: [address]
+            })
+
+      if (typeof this.publicClient?.simulateContract === 'function') {
+        const simulation = await this.publicClient
+          .simulateContract({
+            address: this.proxyContract.address,
+            abi: this.proxyContract.abi,
+            functionName: 'genericCall',
+            args: [this.identityContract.address, encodedCall, 0],
+            account: this.address
+          })
+          .then(({ result }) => {
+            const [success, returnValue] = Array.isArray(result) ? result : [Boolean(result), undefined]
+            return { success, returnValue }
+          })
+          .catch(e => {
+            const normalized = this._normalizeTransactionError(e)
+            const error =
+              normalized === e && e?.constructor !== Error
+                ? new Error(e.shortMessage || e.message, { cause: e })
+                : normalized
+            return { success: false, error: error.message, exception: error }
+          })
+
+        if (!simulation.success) {
+          throw simulation.exception || new Error(simulation.error || 'authenticate simulation failed')
+        }
+      }
 
       const transaction = await this.contractTransaction(this.proxyContract, 'genericCall', [
         this.identityContract.address,
@@ -705,12 +833,12 @@ export class Web3Wallet {
       ])
       const tx = await this.sendTransaction(transaction, {}, undefined, true, log)
 
-      log.info('authenticating user success:', { address, tx, wallet: this.name })
+      log.info('authenticating user success:', { address, timestamp, tx, wallet: this.name })
       return tx
     } catch (exception) {
       const { message } = exception
 
-      log.warn('authenticating user failed:', message, exception, { address })
+      log.warn('authenticating user failed:', message, exception, { address, timestamp })
       throw exception
     }
   }
