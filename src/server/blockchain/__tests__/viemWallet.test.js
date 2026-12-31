@@ -6,9 +6,12 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import {
   BaseError,
   ContractFunctionExecutionError,
+  ContractFunctionRevertedError,
   encodeErrorResult,
   encodeFunctionData,
+  keccak256,
   parseAbi,
+  stringToBytes,
   zeroHash
 } from 'viem'
 import { fuse } from 'viem/chains'
@@ -381,6 +384,191 @@ describe('viem wallet', () => {
     } finally {
       conf.enableWhitelistAtChain = previousEnableWhitelistAtChain
     }
+  })
+
+  describe('whitelistUser DID and simulation handling', () => {
+    const userAddress = '0x5555555555555555555555555555555555555555'
+    const otherAddress = '0x6666666666666666666666666666666666666666'
+    const proxyAddress = '0x2222222222222222222222222222222222222222'
+    const identityAddress = '0x7777777777777777777777777777777777777777'
+    const adminAddress = '0x1111111111111111111111111111111111111111'
+    const proxyAbi = parseAbi([
+      'function whitelist(address user, string did)',
+      'function whitelist(address user, string did, uint256 orgChain, uint256 dateAuthenticated)',
+      'function genericCall(address _contract, bytes _data, uint256 _value) returns (bool success, bytes returnValue)'
+    ])
+
+    let wlWallet
+
+    beforeEach(() => {
+      wlWallet = Object.assign(Object.create(Web3Wallet.prototype), {
+        name: 'test',
+        networkId: 50,
+        address: adminAddress,
+        log: {
+          debug: jest.fn(),
+          info: jest.fn(),
+          warn: jest.fn(),
+          error: jest.fn()
+        },
+        isVerified: jest.fn().mockResolvedValue(false),
+        proxyContract: { address: proxyAddress, abi: proxyAbi },
+        identityContract: {
+          address: identityAddress,
+          read: {
+            identities: jest.fn().mockResolvedValue([0n, 0n, '', 0n, 0]),
+            lastAuthenticated: jest.fn().mockResolvedValue(100n),
+            didHashToAddress: jest.fn().mockResolvedValue('0x0000000000000000000000000000000000000000')
+          }
+        },
+        publicClient: {
+          simulateContract: jest.fn().mockResolvedValue({ result: [true, '0x'] })
+        },
+        sendTransaction: jest.fn().mockResolvedValue({ status: true })
+      })
+    })
+
+    test('calls authenticateUser with timestamp when DID is already registered to same address', async () => {
+      wlWallet.identityContract.read.didHashToAddress.mockResolvedValueOnce(userAddress)
+      wlWallet.authenticateUser = jest.fn().mockResolvedValue({ status: true })
+
+      await expect(wlWallet.whitelistUser(userAddress, 'did:gd:same', 42220, 200)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.authenticateUser).toHaveBeenCalledWith(userAddress, wlWallet.log, 200)
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('returns success without sending tx when DID belongs to same address and lastAuth is already synced', async () => {
+      wlWallet.identityContract.read.didHashToAddress.mockResolvedValueOnce(userAddress)
+      wlWallet.identityContract.read.lastAuthenticated.mockResolvedValueOnce(300n)
+      wlWallet.authenticateUser = jest.fn()
+
+      await expect(wlWallet.whitelistUser(userAddress, 'did:gd:same', 42220, 200)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.authenticateUser).not.toHaveBeenCalled()
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('rejects without sending tx when DID is registered to a different address', async () => {
+      wlWallet.identityContract.read.didHashToAddress.mockResolvedValueOnce(otherAddress)
+      wlWallet.authenticateUser = jest.fn()
+
+      await expect(wlWallet.whitelistUser(userAddress, 'did:gd:other', 42220, 200)).rejects.toThrow(
+        'did already registered to a different address'
+      )
+
+      expect(wlWallet.authenticateUser).not.toHaveBeenCalled()
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('falls back to authenticateUser with timestamp if whitelist simulation hits did already registered for same address', async () => {
+      wlWallet.identityContract.read.didHashToAddress
+        .mockResolvedValueOnce('0x0000000000000000000000000000000000000000')
+        .mockResolvedValueOnce(userAddress)
+      wlWallet.publicClient.simulateContract.mockRejectedValueOnce(
+        new Error('execution reverted: did already registered')
+      )
+      wlWallet.authenticateUser = jest.fn().mockResolvedValue({ status: true })
+
+      await expect(wlWallet.whitelistUser(userAddress, 'did:gd:race', 42220, 250)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.authenticateUser).toHaveBeenCalledWith(userAddress, wlWallet.log, 250)
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('hashes address-shaped DIDs as UTF-8 text matching Solidity keccak256(bytes(did))', async () => {
+      wlWallet.identityContract.read.didHashToAddress.mockResolvedValueOnce(userAddress)
+      wlWallet.authenticateUser = jest.fn().mockResolvedValue({ status: true })
+
+      await expect(wlWallet.whitelistUser(userAddress, userAddress, 42220, 200)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.identityContract.read.didHashToAddress).toHaveBeenCalledWith([
+        keccak256(stringToBytes(userAddress))
+      ])
+      expect(wlWallet.authenticateUser).toHaveBeenCalledWith(userAddress, wlWallet.log, 200)
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('falls back to authenticateUser when viem ContractFunctionExecutionError masks DID revert reason in details', async () => {
+      const revertData = encodeErrorResult({
+        abi: parseAbi(['error Error(string)']),
+        errorName: 'Error',
+        args: ['DID already registered']
+      })
+      const revertCause = new ContractFunctionRevertedError({
+        abi: parseAbi(['error Error(string)']),
+        data: revertData,
+        functionName: 'whitelist'
+      })
+      const viemError = new ContractFunctionExecutionError(revertCause, {
+        abi: proxyAbi,
+        address: proxyAddress,
+        functionName: 'whitelist',
+        args: [userAddress, userAddress]
+      })
+      Object.defineProperty(viemError, 'details', { value: 'execution reverted', configurable: true })
+
+      wlWallet.identityContract.read.didHashToAddress
+        .mockResolvedValueOnce('0x0000000000000000000000000000000000000000')
+        .mockResolvedValueOnce(userAddress)
+      wlWallet.publicClient.simulateContract.mockRejectedValueOnce(viemError)
+      wlWallet.authenticateUser = jest.fn().mockResolvedValue({ status: true })
+
+      await expect(wlWallet.whitelistUser(userAddress, userAddress, 42220, 250)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.authenticateUser).toHaveBeenCalledWith(userAddress, wlWallet.log, 250)
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('returns success without calling authenticateUser if race fallback re-reads newer lastAuthenticated', async () => {
+      wlWallet.identityContract.read.didHashToAddress
+        .mockResolvedValueOnce('0x0000000000000000000000000000000000000000')
+        .mockResolvedValueOnce(userAddress)
+      wlWallet.identityContract.read.lastAuthenticated.mockResolvedValueOnce(100n).mockResolvedValueOnce(300n)
+      wlWallet.publicClient.simulateContract.mockRejectedValueOnce(
+        new Error('execution reverted: did already registered')
+      )
+      wlWallet.authenticateUser = jest.fn()
+
+      await expect(wlWallet.whitelistUser(userAddress, userAddress, 42220, 250)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.identityContract.read.lastAuthenticated).toHaveBeenCalledTimes(2)
+      expect(wlWallet.authenticateUser).not.toHaveBeenCalled()
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('encodes and simulates authenticateWithTimestamp when authenticateUser is given a positive timestamp', async () => {
+      const expectedInner = encodeFunctionData({
+        abi: parseAbi(['function authenticateWithTimestamp(address account, uint256 timestamp)']),
+        functionName: 'authenticateWithTimestamp',
+        args: [userAddress, 250n]
+      })
+
+      await expect(wlWallet.authenticateUser(userAddress, wlWallet.log, 250)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.publicClient.simulateContract).toHaveBeenCalledWith(
+        expect.objectContaining({
+          address: proxyAddress,
+          functionName: 'genericCall',
+          args: [identityAddress, expectedInner, 0],
+          account: adminAddress
+        })
+      )
+      expect(wlWallet.sendTransaction).toHaveBeenCalledWith(
+        {
+          to: proxyAddress,
+          data: encodeFunctionData({
+            abi: proxyAbi,
+            functionName: 'genericCall',
+            args: [identityAddress, expectedInner, 0]
+          })
+        },
+        {},
+        undefined,
+        true,
+        wlWallet.log
+      )
+    })
   })
 
   test('converts KMS transaction values, gas and fees to decimal strings', async () => {
