@@ -65,9 +65,10 @@ describe('explorer', () => {
     })
     expect(axios.get).toHaveBeenCalledTimes(2)
     expect(axios.get.mock.calls.map(([, options]) => options.baseURL)).toEqual([
-      'https://api.etherscan.io/v2/api?apikey=secret123',
+      'https://api.etherscan.io/v2/api?apikey=secret123&chainid=50',
       'https://api.xdcscan.io/api'
     ])
+    expect(axios.get.mock.calls[1][1].params).toMatchObject({ chainId: 50, chain_id: 50 })
     expect(mockWarn).toHaveBeenCalledWith(
       'explorer request failed',
       expect.objectContaining({
@@ -78,6 +79,27 @@ describe('explorer', () => {
       })
     )
     expect(JSON.stringify(mockWarn.mock.calls)).not.toContain('secret123')
+  })
+
+  test('sets exactly one lowercase V2 chainid and preserves a configured API key', async () => {
+    process.env.XDC_EXPLORERS = 'https://api.etherscan.io/v2/api?chainid=1&chainId=1&chain_id=1&apikey=secret123'
+    const axios = require('axios')
+    axios.get.mockResolvedValueOnce({ data: { status: '1', message: 'OK', result: [] } })
+
+    const { getExplorerTxs } = require('../explorer')
+    const address = '0xcdf277f1c5b5fdae3927fdbb809e020350a71cc3'
+    await expect(getExplorerTxs(address, 50, { action: 'txlist' }, undefined, false)).resolves.toEqual([])
+
+    expect(axios.get).toHaveBeenCalledTimes(1)
+    const [, options] = axios.get.mock.calls[0]
+    const requestUrl = new URL(jest.requireActual('axios').getUri(options))
+    expect(requestUrl.searchParams.getAll('chainid')).toEqual(['50'])
+    expect(requestUrl.searchParams.has('chainId')).toBe(false)
+    expect(requestUrl.searchParams.has('chain_id')).toBe(false)
+    expect(requestUrl.searchParams.get('apikey')).toBe('secret123')
+    expect(requestUrl.searchParams.get('address')).toBe(address)
+    expect(requestUrl.searchParams.get('action')).toBe('txlist')
+    expect(mockWarn).not.toHaveBeenCalled()
   })
 
   test('default XDC_EXPLORERS includes api.xdcscan.io fallback', () => {
