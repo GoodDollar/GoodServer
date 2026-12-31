@@ -6,9 +6,12 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import {
   BaseError,
   ContractFunctionExecutionError,
+  ContractFunctionRevertedError,
   encodeErrorResult,
   encodeFunctionData,
+  keccak256,
   parseAbi,
+  stringToBytes,
   zeroHash
 } from 'viem'
 import { fuse } from 'viem/chains'
@@ -470,6 +473,67 @@ describe('viem wallet', () => {
       await expect(wlWallet.whitelistUser(userAddress, 'did:gd:race', 42220, 250)).resolves.toEqual({ status: true })
 
       expect(wlWallet.authenticateUser).toHaveBeenCalledWith(userAddress, wlWallet.log, 250)
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('hashes address-shaped DIDs as UTF-8 text matching Solidity keccak256(bytes(did))', async () => {
+      wlWallet.identityContract.read.didHashToAddress.mockResolvedValueOnce(userAddress)
+      wlWallet.authenticateUser = jest.fn().mockResolvedValue({ status: true })
+
+      await expect(wlWallet.whitelistUser(userAddress, userAddress, 42220, 200)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.identityContract.read.didHashToAddress).toHaveBeenCalledWith([
+        keccak256(stringToBytes(userAddress))
+      ])
+      expect(wlWallet.authenticateUser).toHaveBeenCalledWith(userAddress, wlWallet.log, 200)
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('falls back to authenticateUser when viem ContractFunctionExecutionError masks DID revert reason in details', async () => {
+      const revertData = encodeErrorResult({
+        abi: parseAbi(['error Error(string)']),
+        errorName: 'Error',
+        args: ['DID already registered']
+      })
+      const revertCause = new ContractFunctionRevertedError({
+        abi: parseAbi(['error Error(string)']),
+        data: revertData,
+        functionName: 'whitelist'
+      })
+      const viemError = new ContractFunctionExecutionError(revertCause, {
+        abi: proxyAbi,
+        address: proxyAddress,
+        functionName: 'whitelist',
+        args: [userAddress, userAddress]
+      })
+      Object.defineProperty(viemError, 'details', { value: 'execution reverted', configurable: true })
+
+      wlWallet.identityContract.read.didHashToAddress
+        .mockResolvedValueOnce('0x0000000000000000000000000000000000000000')
+        .mockResolvedValueOnce(userAddress)
+      wlWallet.publicClient.simulateContract.mockRejectedValueOnce(viemError)
+      wlWallet.authenticateUser = jest.fn().mockResolvedValue({ status: true })
+
+      await expect(wlWallet.whitelistUser(userAddress, userAddress, 42220, 250)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.authenticateUser).toHaveBeenCalledWith(userAddress, wlWallet.log, 250)
+      expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
+    })
+
+    test('returns success without calling authenticateUser if race fallback re-reads newer lastAuthenticated', async () => {
+      wlWallet.identityContract.read.didHashToAddress
+        .mockResolvedValueOnce('0x0000000000000000000000000000000000000000')
+        .mockResolvedValueOnce(userAddress)
+      wlWallet.identityContract.read.lastAuthenticated.mockResolvedValueOnce(100n).mockResolvedValueOnce(300n)
+      wlWallet.publicClient.simulateContract.mockRejectedValueOnce(
+        new Error('execution reverted: did already registered')
+      )
+      wlWallet.authenticateUser = jest.fn()
+
+      await expect(wlWallet.whitelistUser(userAddress, userAddress, 42220, 250)).resolves.toEqual({ status: true })
+
+      expect(wlWallet.identityContract.read.lastAuthenticated).toHaveBeenCalledTimes(2)
+      expect(wlWallet.authenticateUser).not.toHaveBeenCalled()
       expect(wlWallet.sendTransaction).not.toHaveBeenCalled()
     })
 

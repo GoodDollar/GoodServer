@@ -10,7 +10,7 @@ import {
   formatUnits,
   getContract,
   keccak256,
-  toBytes
+  stringToBytes
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import * as chains from 'viem/chains'
@@ -635,7 +635,7 @@ export class Web3Wallet {
         return { status: true }
       }
 
-      const didHash = keccak256(toBytes(did))
+      const didHash = keccak256(stringToBytes(did))
       const [identityRecord, lastAuth, didOwner] = await Promise.all([
         this.identityContract.read.identities([address]),
         this.identityContract.read.lastAuthenticated([address]).then(parseInt),
@@ -693,19 +693,32 @@ export class Web3Wallet {
           })
         } catch (simError) {
           const normalized = this._normalizeTransactionError(simError)
-          const simMessage = String(normalized?.message || simError?.shortMessage || simError?.message || '')
-          if (simMessage.toLowerCase().includes('did already registered')) {
+          const simText = [
+            simError?.shortMessage,
+            simError?.message,
+            simError?.cause?.reason,
+            simError?.cause?.shortMessage,
+            simError?.details,
+            normalized?.message
+          ]
+            .filter(Boolean)
+            .join(' ')
+          if (simText.toLowerCase().includes('did already registered')) {
             const currentDidOwner =
               typeof this.identityContract.read.didHashToAddress === 'function'
                 ? await this.identityContract.read.didHashToAddress([didHash]).catch(() => ADDRESS_ZERO)
                 : ADDRESS_ZERO
             if (currentDidOwner && currentDidOwner.toLowerCase() === address.toLowerCase()) {
+              const currentLastAuth = await this.identityContract.read.lastAuthenticated([address]).then(parseInt)
+              if (lastAuthenticated > 0 && currentLastAuth >= lastAuthenticated) {
+                return { status: true }
+              }
               const authTimestamp =
-                lastAuthenticated > 0 && lastAuthenticated > lastAuth ? Number(lastAuthenticated) : 0
+                lastAuthenticated > 0 && lastAuthenticated > currentLastAuth ? Number(lastAuthenticated) : 0
               log.info('whitelist simulation hit did already registered for same address, authenticating instead', {
                 address,
                 did,
-                lastAuth,
+                lastAuth: currentLastAuth,
                 lastAuthenticated,
                 authTimestamp,
                 wallet: this.name
